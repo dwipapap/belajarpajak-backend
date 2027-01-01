@@ -9,6 +9,7 @@ statement (pernyataan) fields.
 from __future__ import annotations
 
 from datetime import date, datetime
+from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -26,11 +27,13 @@ class TaxReturnCreate(BaseModel):
     """Buat konsep SPT — exactly the wizard: jenis pajak → periode → jenis."""
 
     return_type: TaxReturnType
-    tax_month: int = Field(ge=1, le=12)
+    tax_month: int = Field(default=12, ge=1, le=12)
     tax_year: int = Field(ge=2020, le=2100)
+    period_type: str | None = Field(default=None, max_length=16)
     kind: TaxReturnKind = TaxReturnKind.normal
     class_id: int | None = None
     siswa_id: int | None = None
+    sektor_usaha: str | None = Field(default=None, max_length=10)
 
 
 class TaxReturnPernyataan(BaseModel):
@@ -81,6 +84,7 @@ class TaxReturnRead(BaseModel):
     tenant_id: int
     class_id: int | None
     siswa_id: int
+    siswa_name: str | None = None
     created_by_id: int
 
     return_type: TaxReturnType
@@ -89,6 +93,8 @@ class TaxReturnRead(BaseModel):
     status: TaxReturnStatus
     tax_month: int
     tax_year: int
+    period_type: str = "masa"
+    payload: dict[str, Any] | None = None
 
     signer_npwp: str | None
     signer_name: str | None

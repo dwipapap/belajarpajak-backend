@@ -39,6 +39,13 @@ EXPORT_CODES = frozenset({"09", "10"})
 #: Lampiran codes served per SPT type: PPN tabs vs PPh tabs.
 PPN_LAMPIRAN_CODES = ("a1", "a2", "b1", "b2", "b3", "c")
 PPH_LAMPIRAN_CODES = ("daftar1", "daftar2", "lampiran1")
+TAHUNAN_TYPES = frozenset({TaxReturnType.pph_op_tahunan, TaxReturnType.pph_badan_tahunan})
+
+
+def is_tahunan(return_type: TaxReturnType | str) -> bool:
+    """Whether ``return_type`` is an annual return (SPT Tahunan OP or Badan)."""
+    val = getattr(return_type, "value", str(return_type))
+    return val in ("pph_op_tahunan", "pph_badan_tahunan")
 
 
 def lampiran_rows(
@@ -508,7 +515,42 @@ def _label_for(section: str) -> str:
 
 def posting(session: Session, tax_return: TaxReturn) -> TaxReturn:
     """Recompute header amounts and replace the detail lines. Idempotent."""
-    if tax_return.return_type == TaxReturnType.ppn:
+    if is_tahunan(tax_return.return_type):
+        from app.services.spt_tahunan_calc import calculate_spt_badan, calculate_spt_op
+
+        if tax_return.return_type == TaxReturnType.pph_op_tahunan:
+            updated_payload, calc = calculate_spt_op(
+                session, tax_return.payload, tax_return.tax_year
+            )
+            kap = kjs.KJS_PPH_29_OP
+            desc = f"PPh Pasal 29 Orang Pribadi Tahun Pajak {tax_return.tax_year}"
+        else:
+            updated_payload, calc = calculate_spt_badan(
+                session, tax_return.payload, tax_return.tax_year
+            )
+            kap = kjs.KJS_PPH_29_BADAN
+            desc = f"PPh Pasal 29 Badan Tahun Pajak {tax_return.tax_year}"
+
+        tax_return.payload = updated_payload
+        tax_return.period_type = "tahunan"
+        tax_return.total_income_tax = int(calc.get("pph_terutang", 0))
+        tax_return.amount_due = int(calc.get("pph_kurang_bayar", 0))
+        tax_return.penyerahan_dpp = tax_return.penyerahan_dpp_nilai_lain = 0
+        tax_return.penyerahan_ppn = tax_return.penyerahan_ppnbm = 0
+        tax_return.masukan_dpp = tax_return.masukan_dpp_nilai_lain = 0
+        tax_return.masukan_ppn = tax_return.kompensasi_lebih_bayar = 0
+        tax_return.ppn_kurang_bayar = tax_return.ppn_lebih_bayar = 0
+        lines = [
+            TaxReturnLine(
+                return_id=tax_return.id,
+                section="pph_tahunan",
+                code=kap,
+                description=desc,
+                setor_sendiri=tax_return.amount_due,
+                pemotongan=tax_return.amount_due,
+            )
+        ]
+    elif tax_return.return_type == TaxReturnType.ppn:
         lines = _ppn_lines(session, tax_return)
         keluaran_lines = [line for line in lines if line.section.startswith("I_")]
         masukan_lines = [
@@ -608,6 +650,10 @@ def billing_line_rows_for_spt(
     masa = f"{tax_return.tax_month:02d}{tax_return.tax_year}"
     if tax_return.return_type == TaxReturnType.ppn:
         return [(kjs.KJS_PPN_MASA, masa, tax_return.amount_due)]
+    if tax_return.return_type == TaxReturnType.pph_op_tahunan:
+        return [(kjs.KJS_PPH_29_OP, masa, tax_return.amount_due)]
+    if tax_return.return_type == TaxReturnType.pph_badan_tahunan:
+        return [(kjs.KJS_PPH_29_BADAN, masa, tax_return.amount_due)]
     lines = session.exec(
         select(TaxReturnLine).where(TaxReturnLine.return_id == tax_return.id)
     ).all()
@@ -661,8 +707,15 @@ def ensure_billing(session: Session, tax_return: TaxReturn) -> BillingCode:
     if existing is not None:
         return existing
 
+    uraian: str | None = None
     if tax_return.return_type == TaxReturnType.ppn:
         kap_kjs = kjs.KJS_PPN_MASA
+    elif tax_return.return_type == TaxReturnType.pph_op_tahunan:
+        kap_kjs = kjs.KJS_PPH_29_OP
+        uraian = f"PPh Pasal 29 Orang Pribadi Tahun Pajak {tax_return.tax_year}"
+    elif tax_return.return_type == TaxReturnType.pph_badan_tahunan:
+        kap_kjs = kjs.KJS_PPH_29_BADAN
+        uraian = f"PPh Pasal 29 Badan Tahun Pajak {tax_return.tax_year}"
     else:
         lines = session.exec(
             select(TaxReturnLine).where(TaxReturnLine.return_id == tax_return.id)
@@ -677,6 +730,7 @@ def ensure_billing(session: Session, tax_return: TaxReturn) -> BillingCode:
         amount=tax_return.amount_due,
         kap_kjs=kap_kjs,
         masa_pajak=f"{tax_return.tax_month:02d}{tax_return.tax_year}",
+        uraian=uraian,
     )
     session.add(billing)
     session.flush()
@@ -740,7 +794,10 @@ def mark_sources_reported(session: Session, tax_return: TaxReturn) -> None:
 
     This is the "posting SPT" effect visible in the source-document modules: a
     faktur/bupot that made it into a filed SPT carries the flag thereafter.
+    Annual SPTs do NOT mutate monthly ``spt_flag`` on source slips.
     """
+    if is_tahunan(tax_return.return_type):
+        return
     if tax_return.return_type == TaxReturnType.ppn:
         for invoice in select_ppn_keluaran(session, tax_return):
             invoice.spt_flag = SlipSptFlag.reported_in_spt

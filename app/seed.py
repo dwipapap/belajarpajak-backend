@@ -277,17 +277,17 @@ FAKTUR_EXAMPLES: tuple[dict, ...] = (
         "lines": [
             {
                 "line_type": "barang",
-                "item_code": "010000",
+                "item_code": "482000",
                 "item_name": "Alat Tulis Kantor",
-                "unit": "Paket",
+                "unit": "Set",
                 "unit_price": 750_000,
                 "quantity": 4,
             },
             {
                 "line_type": "jasa",
-                "item_code": "060000",
+                "item_code": "080100",
                 "item_name": "Jasa Bongkar Muat",
-                "unit": "Unit",
+                "unit": "Kegiatan",
                 "unit_price": 300_000,
                 "quantity": 2,
             },
@@ -365,9 +365,9 @@ FAKTUR_MASUKAN_EXAMPLES: tuple[dict, ...] = (
         "lines": [
             {
                 "line_type": "barang",
-                "item_code": "010000",
+                "item_code": "480200",
                 "item_name": "Kertas HVS A4",
-                "unit": "Paket",
+                "unit": "Set",
                 "unit_price": 1_000_000,
                 "quantity": 1,
             }
@@ -383,9 +383,9 @@ FAKTUR_MASUKAN_EXAMPLES: tuple[dict, ...] = (
         "lines": [
             {
                 "line_type": "jasa",
-                "item_code": "060000",
+                "item_code": "150300",
                 "item_name": "Jasa Konsultasi Pajak",
-                "unit": "Paket",
+                "unit": "Kegiatan",
                 "unit_price": 1_000_000,
                 "quantity": 1,
                 "use_dpp_other": True,
@@ -517,7 +517,7 @@ def seed_spt_examples(
                 TaxInvoiceLineCreate.model_validate(
                     {
                         "line_type": "barang",
-                        "item_code": "010000",
+                        "item_code": "940300",
                         "item_name": "Meja Kantor",
                         "unit": "Unit",
                         "unit_price": 12_000_000,
@@ -572,7 +572,7 @@ def seed_spt_examples(
                 TaxInputLineCreate.model_validate(
                     {
                         "line_type": "barang",
-                        "item_code": "010000",
+                        "item_code": "940100",
                         "item_name": "Kursi Kantor",
                         "unit": "Unit",
                         "unit_price": 4_000_000,

@@ -35,11 +35,17 @@ _SPT_LABEL = {
     "pph_unifikasi": "PPh Unifikasi",
     "pph_21_26": "PPh 21/26",
     "pph21_26": "PPh 21/26",
+    "pph_op_tahunan": "PPh Orang Pribadi",
+    "pph_badan_tahunan": "PPh Badan",
 }
 
 
 def _spt_label(spt: TaxReturn) -> str:
     return _SPT_LABEL.get(spt.return_type.value, spt.return_type.value)
+
+
+def _is_tahunan(spt: TaxReturn) -> bool:
+    return spt.return_type.value in ("pph_op_tahunan", "pph_badan_tahunan")
 
 
 # Statuses whose SPT has been posted, so the SPT document PDF has content.
@@ -70,13 +76,18 @@ def list_dokumen_saya(
         if tahun is not None:
             query = query.where(TaxReturn.tax_year == tahun)
         for spt in session.exec(query.order_by(TaxReturn.id.desc())).all():
+            annual = _is_tahunan(spt)
             rows.append(
                 DokumenSayaRow(
                     jenis="spt",
                     nomor=f"SPT-{spt.id}",
                     tanggal=spt.submitted_at or spt.updated_at,
-                    uraian=(f"SPT Masa {_spt_label(spt)} {spt.tax_month:02d}/{spt.tax_year}"),
-                    masa=f"{spt.tax_month:02d}/{spt.tax_year}",
+                    uraian=(
+                        f"SPT Tahunan {_spt_label(spt)} {spt.tax_year}"
+                        if annual
+                        else f"SPT Masa {_spt_label(spt)} {spt.tax_month:02d}/{spt.tax_year}"
+                    ),
+                    masa=str(spt.tax_year) if annual else f"{spt.tax_month:02d}/{spt.tax_year}",
                     download_path=f"/api/v1/spt/{spt.id}/pdf",
                 )
             )
@@ -89,13 +100,18 @@ def list_dokumen_saya(
         if tahun is not None:
             query = query.where(TaxReturn.tax_year == tahun)
         for spt in session.exec(query.order_by(TaxReturn.id.desc())).all():
+            annual = _is_tahunan(spt)
             rows.append(
                 DokumenSayaRow(
                     jenis="bpe_spt",
                     nomor=spt.bpe_number or "-",
                     tanggal=spt.received_at,
-                    uraian=(f"BPE SPT Masa {_spt_label(spt)} {spt.tax_month:02d}/{spt.tax_year}"),
-                    masa=f"{spt.tax_month:02d}/{spt.tax_year}",
+                    uraian=(
+                        f"BPE SPT Tahunan {_spt_label(spt)} {spt.tax_year}"
+                        if annual
+                        else f"BPE SPT Masa {_spt_label(spt)} {spt.tax_month:02d}/{spt.tax_year}"
+                    ),
+                    masa=str(spt.tax_year) if annual else f"{spt.tax_month:02d}/{spt.tax_year}",
                     download_path=f"/api/v1/spt/{spt.id}/bpe",
                 )
             )

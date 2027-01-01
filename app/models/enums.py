@@ -123,7 +123,7 @@ class TaxInputOrigin(StrEnum):
 
 
 class TaxReturnType(StrEnum):
-    """Which SPT Masa form a tax return represents."""
+    """Which SPT form a tax return represents (SPT Masa & SPT Tahunan)."""
 
     ppn = "ppn"
     pph_unifikasi = "pph_unifikasi"
@@ -132,6 +132,9 @@ class TaxReturnType(StrEnum):
     # both enum values so either stored value validates.
     pph_21_26 = "pph_21_26"
     pph21_26 = "pph21_26"
+    # SPT Tahunan (PER-11/PJ/2025)
+    pph_op_tahunan = "pph_op_tahunan"
+    pph_badan_tahunan = "pph_badan_tahunan"
 
 
 class TaxReturnKind(StrEnum):
@@ -201,4 +204,6 @@ class AssignmentDocType(StrEnum):
     spt_pph_unifikasi = "spt_pph_unifikasi"
     spt_pph_21_26 = "spt_pph_21_26"
     spt_pph21_26 = "spt_pph21_26"
+    spt_tahunan_op = "spt_tahunan_op"
+    spt_tahunan_badan = "spt_tahunan_badan"
 

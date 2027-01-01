@@ -66,7 +66,7 @@ MODULE_LABELS: dict[str, str] = {
     "cy": "CY",
     MODULE_KELUARAN: "e-Faktur Keluaran",
     MODULE_MASUKAN: "e-Faktur Masukan",
-    MODULE_SPT: "SPT Masa",
+    MODULE_SPT: "SPT",
 }
 
 SPT_TYPE_LABELS = {
@@ -74,6 +74,8 @@ SPT_TYPE_LABELS = {
     "pph_unifikasi": "SPT PPh Unifikasi",
     "pph_21_26": "SPT PPh 21/26",
     "pph21_26": "SPT PPh 21/26",
+    "pph_op_tahunan": "SPT Tahunan OP",
+    "pph_badan_tahunan": "SPT Tahunan Badan",
 }
 
 QUEUE_LIMIT = 20
@@ -374,9 +376,12 @@ def build_guru_dashboard(
                 .group_by(TaxReturn.siswa_id, TaxReturn.return_type, TaxReturn.status)
             ).all():
                 if _val(st) == "reported":
-                    key = {"ppn": "spt_ppn", "pph_unifikasi": "spt_pph_unifikasi"}.get(
-                        _val(rt), "spt_pph_21_26"
-                    )
+                    key = {
+                        "ppn": "spt_ppn",
+                        "pph_unifikasi": "spt_pph_unifikasi",
+                        "pph_op_tahunan": "spt_tahunan_op",
+                        "pph_badan_tahunan": "spt_tahunan_badan",
+                    }.get(_val(rt), "spt_pph_21_26")
                     touch(sid, "spt_reported", n, last)
                     touch(sid, key, 0, None)
                     prog[sid][key] += n
@@ -470,7 +475,7 @@ def build_guru_dashboard(
             select(TaxReturn).where(spt_w).order_by(TaxReturn.updated_at.desc()).limit(QUEUE_LIMIT)
         ).all(),
         lambda r: MODULE_SPT,
-        lambda r: SPT_TYPE_LABELS.get(_val(r.return_type), "SPT Masa"),
+        lambda r: SPT_TYPE_LABELS.get(_val(r.return_type), "SPT"),
     )
     items.sort(key=lambda i: i.at or datetime.min.replace(tzinfo=None), reverse=True)
 
@@ -502,6 +507,8 @@ def build_guru_dashboard(
                 spt_ppn=p["spt_ppn"],
                 spt_pph_unifikasi=p["spt_pph_unifikasi"],
                 spt_pph_21_26=p["spt_pph_21_26"],
+                spt_tahunan_op=p.get("spt_tahunan_op", 0),
+                spt_tahunan_badan=p.get("spt_tahunan_badan", 0),
                 billing_paid=p["billing_paid"],
                 pending_grading=pending_by_student.get(s.id, 0),
                 last_activity_at=p["last"],
@@ -586,12 +593,13 @@ def _masukan_doc(r: TaxInputInvoice) -> SiswaDocument:
 
 
 def _spt_doc(r: TaxReturn) -> SiswaDocument:
+    is_annual = _val(r.return_type) in ("pph_op_tahunan", "pph_badan_tahunan")
     return SiswaDocument(
         module=MODULE_SPT,
-        module_label=MODULE_LABELS[MODULE_SPT],
+        module_label="SPT Tahunan" if is_annual else MODULE_LABELS[MODULE_SPT],
         id=r.id,
-        title=SPT_TYPE_LABELS.get(_val(r.return_type), "SPT Masa"),
-        period=_period(r.tax_month, r.tax_year),
+        title=SPT_TYPE_LABELS.get(_val(r.return_type), "SPT"),
+        period=f"Tahun {r.tax_year}" if is_annual else _period(r.tax_month, r.tax_year),
         status=_val(r.status),
         amount=r.amount_due,
         score=r.score,

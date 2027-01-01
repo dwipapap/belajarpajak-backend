@@ -13,9 +13,11 @@ underlying documents are later edited.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import BigInteger, Column, DateTime, ForeignKey, UniqueConstraint
 from sqlalchemy import Enum as SAEnum
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field
 
 from app.models.base import TimestampMixin
@@ -73,6 +75,13 @@ class TaxReturn(TimestampMixin, table=True):
     )
     tax_month: int = Field(ge=1, le=12, index=True)
     tax_year: int = Field(ge=2020, le=2100, index=True)
+    #: ``masa`` for SPT Masa, ``tahunan`` for SPT Tahunan OP/Badan (PER-11/PJ/2025).
+    period_type: str = Field(default="masa", max_length=16, index=True)
+    #: Structured Induk + Lampiran JSON payload for SPT Tahunan OP & Badan.
+    payload: dict[str, Any] | None = Field(
+        default=None,
+        sa_column=Column(JSONB, nullable=True),
+    )
 
     # --- Pernyataan (statement) ---
     signer_npwp: str | None = Field(default=None, max_length=32)

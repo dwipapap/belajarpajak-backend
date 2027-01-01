@@ -835,41 +835,98 @@ def grade_tax_return(
     )
 
     # 4. Kesesuaian angka Induk SPT dengan hasil hitung ulang dokumen sumber masa tersebut
-    expected = _recompute_expected_spt_totals(session, tax_return)
-    if tax_return.return_type == TaxReturnType.ppn:
-        totals_match = (
-            tax_return.penyerahan_dpp == expected["penyerahan_dpp"]
-            and tax_return.penyerahan_ppn == expected["penyerahan_ppn"]
-            and tax_return.masukan_dpp == expected["masukan_dpp"]
-            and tax_return.masukan_ppn == expected["masukan_ppn"]
-            and tax_return.ppn_kurang_bayar == expected["ppn_kurang_bayar"]
-            and tax_return.ppn_lebih_bayar == expected["ppn_lebih_bayar"]
-            and tax_return.amount_due == expected["amount_due"]
-        )
-        totals_msg = (
-            f"Nilai PPN Keluaran (Rp{tax_return.penyerahan_ppn:,}), "
-            f"Masukan (Rp{tax_return.masukan_ppn:,}), dan Kurang/Lebih Bayar sesuai "
-            f"dokumen sumber masa {tax_return.tax_month:02d}/{tax_return.tax_year}."
-        ).replace(",", ".")
-        if not totals_match:
-            totals_msg = (
-                "Angka pada SPT PPN tidak sinkron dengan faktur sumber terkini; "
-                "lakukan Posting Ulang SPT sebelum melapor."
+    if tax_return.return_type in (
+        TaxReturnType.pph_op_tahunan,
+        TaxReturnType.pph_badan_tahunan,
+    ):
+        from app.services.spt_tahunan_calc import calculate_spt_badan, calculate_spt_op
+
+        if tax_return.return_type == TaxReturnType.pph_op_tahunan:
+            _, expected_calc = calculate_spt_op(session, tax_return.payload, tax_return.tax_year)
+            payload_dict = tax_return.payload or {}
+            has_core_data = bool(payload_dict.get("l1_harta")) or bool(
+                payload_dict.get("l1_pekerjaan")
+                or payload_dict.get("l3a_nppn")
+                or payload_dict.get("l3a_pembukuan")
+                or payload_dict.get("l3b_umkm")
             )
+            totals_match = (
+                has_core_data
+                and tax_return.total_income_tax == int(expected_calc["pph_terutang"])
+                and tax_return.amount_due == int(expected_calc["pph_kurang_bayar"])
+            )
+            totals_msg = (
+                "Isian SPT Tahunan OP lengkap dan perhitungan PPh Terutang "
+                f"(Rp{tax_return.total_income_tax:,}) / PPh 29 "
+                f"(Rp{tax_return.amount_due:,}) konsisten."
+                if totals_match
+                else "Isian Induk/Lampiran SPT Tahunan OP belum lengkap atau belum dihitung ulang."
+            ).replace(",", ".")
+        else:
+            _, expected_calc = calculate_spt_badan(
+                session, tax_return.payload, tax_return.tax_year
+            )
+            payload_dict = tax_return.payload or {}
+            has_lr = any(
+                int(r.get("nilai_komersial", 0)) != 0
+                for r in (payload_dict.get("l1_laba_rugi") or [])
+            )
+            neraca_ok = bool(expected_calc.get("neraca_seimbang", True))
+            totals_match = (
+                has_lr
+                and neraca_ok
+                and tax_return.total_income_tax == int(expected_calc["pph_terutang"])
+                and tax_return.amount_due == int(expected_calc["pph_kurang_bayar"])
+            )
+            totals_msg = (
+                f"Rekonsiliasi Fiskal L-1, Neraca seimbang, dan PPh Badan Terutang "
+                f"(Rp{tax_return.total_income_tax:,}) konsisten."
+                if totals_match
+                else (
+                    "Neraca pada L-1 belum seimbang (Total Aset ≠ Liabilitas + Ekuitas)."
+                    if not neraca_ok
+                    else (
+                        "Isian Laba Rugi / Rekonsiliasi Fiskal SPT Tahunan Badan "
+                        "belum lengkap atau belum tersinkron."
+                    )
+                )
+            ).replace(",", ".")
     else:
-        totals_match = (
-            tax_return.total_income_tax == expected["total_income_tax"]
-            and tax_return.amount_due == expected["amount_due"]
-        )
-        pph_ok_msg = (
-            f"Total PPh terutang (Rp{tax_return.total_income_tax:,}) sesuai "
-            "dengan seluruh bukti potong terbit pada masa ini."
-        ).replace(",", ".")
-        pph_err_msg = (
-            f"Total PPh pada SPT (Rp{tax_return.total_income_tax:,}) tidak cocok "
-            f"dengan jumlah bukti potong sumber (Rp{expected['total_income_tax']:,})."
-        ).replace(",", ".")
-        totals_msg = pph_ok_msg if totals_match else pph_err_msg
+        expected = _recompute_expected_spt_totals(session, tax_return)
+        if tax_return.return_type == TaxReturnType.ppn:
+            totals_match = (
+                tax_return.penyerahan_dpp == expected["penyerahan_dpp"]
+                and tax_return.penyerahan_ppn == expected["penyerahan_ppn"]
+                and tax_return.masukan_dpp == expected["masukan_dpp"]
+                and tax_return.masukan_ppn == expected["masukan_ppn"]
+                and tax_return.ppn_kurang_bayar == expected["ppn_kurang_bayar"]
+                and tax_return.ppn_lebih_bayar == expected["ppn_lebih_bayar"]
+                and tax_return.amount_due == expected["amount_due"]
+            )
+            totals_msg = (
+                f"Nilai PPN Keluaran (Rp{tax_return.penyerahan_ppn:,}), "
+                f"Masukan (Rp{tax_return.masukan_ppn:,}), dan Kurang/Lebih Bayar sesuai "
+                f"dokumen sumber masa {tax_return.tax_month:02d}/{tax_return.tax_year}."
+            ).replace(",", ".")
+            if not totals_match:
+                totals_msg = (
+                    "Angka pada SPT PPN tidak sinkron dengan faktur sumber terkini; "
+                    "lakukan Posting Ulang SPT sebelum melapor."
+                )
+        else:
+            totals_match = (
+                tax_return.total_income_tax == expected["total_income_tax"]
+                and tax_return.amount_due == expected["amount_due"]
+            )
+            pph_ok_msg = (
+                f"Total PPh terutang (Rp{tax_return.total_income_tax:,}) sesuai "
+                "dengan seluruh bukti potong terbit pada masa ini."
+            ).replace(",", ".")
+            pph_err_msg = (
+                f"Total PPh pada SPT (Rp{tax_return.total_income_tax:,}) tidak cocok "
+                f"dengan jumlah bukti potong sumber (Rp{expected['total_income_tax']:,})."
+            ).replace(",", ".")
+            totals_msg = pph_ok_msg if totals_match else pph_err_msg
 
     checks.append(
         _check(
@@ -957,6 +1014,8 @@ SPT_DOC_TYPES: dict[AssignmentDocType, tuple[TaxReturnType, ...]] = {
         TaxReturnType.pph_21_26,
         TaxReturnType.pph21_26,
     ),
+    AssignmentDocType.spt_tahunan_op: (TaxReturnType.pph_op_tahunan,),
+    AssignmentDocType.spt_tahunan_badan: (TaxReturnType.pph_badan_tahunan,),
 }
 
 

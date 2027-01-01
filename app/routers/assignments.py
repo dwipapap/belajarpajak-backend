@@ -95,7 +95,12 @@ def _doc_metadata(
     if dtype in (AssignmentDocType.faktur_keluaran, AssignmentDocType.faktur_masukan):
         return doc.invoice_number, status_val, period, int(doc.total_ppn)
     if dtype in SPT_DOC_TYPES:
-        return doc.bpe_number, status_val, period, int(doc.amount_due)
+        is_annual = dtype in (
+            AssignmentDocType.spt_tahunan_op,
+            AssignmentDocType.spt_tahunan_badan,
+        )
+        spt_period = f"Tahun {doc.tax_year}" if is_annual else period
+        return doc.bpe_number, status_val, spt_period, int(doc.amount_due)
     return None, status_val, period, None
 
 
@@ -193,6 +198,7 @@ def _list_student_candidate_docs(
             .order_by(TaxReturn.id.desc())
         ).all()
         for tr in returns:
+            is_annual = tr.return_type.value in ("pph_op_tahunan", "pph_badan_tahunan")
             dpp_amt = (
                 int(tr.penyerahan_dpp)
                 if tr.return_type == SPT_DOC_TYPES[AssignmentDocType.spt_ppn][0]
@@ -206,7 +212,11 @@ def _list_student_candidate_docs(
                     status=tr.status.value,
                     tax_month=tr.tax_month,
                     tax_year=tr.tax_year,
-                    counterparty_name=f"Masa {tr.tax_month:02d}/{tr.tax_year}",
+                    counterparty_name=(
+                        f"Tahun Pajak {tr.tax_year}"
+                        if is_annual
+                        else f"Masa {tr.tax_month:02d}/{tr.tax_year}"
+                    ),
                     dpp_amount=dpp_amt,
                     tax_amount=int(tr.amount_due),
                     created_at=tr.created_at,

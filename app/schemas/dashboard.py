@@ -41,6 +41,8 @@ class GuruStudentProgress(BaseModel):
     spt_ppn: int
     spt_pph_unifikasi: int
     spt_pph_21_26: int
+    spt_tahunan_op: int = 0
+    spt_tahunan_badan: int = 0
     billing_paid: int
     pending_grading: int
     last_activity_at: datetime | None

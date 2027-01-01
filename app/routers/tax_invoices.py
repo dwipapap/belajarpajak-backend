@@ -760,6 +760,9 @@ def create_invoice(
         siswa_id=siswa_id,
     )
     payload = data.model_dump(exclude={"class_id", "siswa_id", "lines"})
+    if payload.get("transaction_code") not in ("07", "08"):
+        payload["additional_info_code"] = None
+        payload["facility_stamp_code"] = None
     invoice = TaxInvoice(
         **payload,
         tenant_id=tenant_id,
@@ -897,6 +900,10 @@ def update_invoice(
         if field in {"class_id", "siswa_id"}:
             continue
         setattr(invoice, field, value)
+
+    if invoice.transaction_code not in ("07", "08"):
+        invoice.additional_info_code = None
+        invoice.facility_stamp_code = None
 
     _reject_pengganti(invoice.invoice_kind)
     _validate_tax_period(invoice.invoice_date, invoice.tax_month, invoice.tax_year)

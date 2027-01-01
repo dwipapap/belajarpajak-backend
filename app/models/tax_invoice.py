@@ -79,6 +79,8 @@ class TaxInvoice(TimestampMixin, table=True):
     tax_month: int = Field(ge=1, le=12, index=True)
     tax_year: int = Field(ge=2020, le=2100, index=True)
     reference: str | None = Field(default=None, max_length=255)
+    additional_info_code: str | None = Field(default=None, max_length=32)
+    facility_stamp_code: str | None = Field(default=None, max_length=32)
 
     # --- Penjual ---
     seller_npwp: str | None = Field(default=None, max_length=32)

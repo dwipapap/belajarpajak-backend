@@ -97,6 +97,16 @@ MODULE_CATALOG: tuple[ModuleInfo, ...] = (
         depends_on=("bp21", "bpmp"),
         dependency_hint="SPT Masa PPh 21/26 butuh e-Bupot BP 21 atau BPMP",
     ),
+    ModuleInfo(
+        key="spt_tahunan_op",
+        label="SPT Tahunan PPh Orang Pribadi",
+        group="SPT",
+    ),
+    ModuleInfo(
+        key="spt_tahunan_badan",
+        label="SPT Tahunan PPh Badan",
+        group="SPT",
+    ),
     # Pembayaran
     ModuleInfo(
         key="deposit",
@@ -187,6 +197,10 @@ def spt_return_type_to_module(return_type: TaxReturnType | str) -> str:
         return "spt_pph_unifikasi"
     if val in ("pph_21_26", "pph21_26"):
         return "spt_pph21_26"
+    if val == "pph_op_tahunan":
+        return "spt_tahunan_op"
+    if val == "pph_badan_tahunan":
+        return "spt_tahunan_badan"
     return "spt_ppn"
 
 
@@ -201,6 +215,10 @@ def enabled_spt_return_types(effective_modules: set[str] | list[str]) -> list[Ta
     if "spt_pph21_26" in eff:
         types.append(TaxReturnType.pph_21_26)
         types.append(TaxReturnType.pph21_26)
+    if "spt_tahunan_op" in eff:
+        types.append(TaxReturnType.pph_op_tahunan)
+    if "spt_tahunan_badan" in eff:
+        types.append(TaxReturnType.pph_badan_tahunan)
     return types
 
 
@@ -213,6 +231,10 @@ def assignment_doc_type_to_module(doc_type: AssignmentDocType | str) -> str:
         return "spt_pph_unifikasi"
     if val in ("spt_pph_21_26", "spt_pph21_26"):
         return "spt_pph21_26"
+    if val in ("spt_tahunan_op",):
+        return "spt_tahunan_op"
+    if val in ("spt_tahunan_badan",):
+        return "spt_tahunan_badan"
     # bp21, bp26, bppu, bpmp, bpnr, sp, cy, faktur_keluaran, faktur_masukan match 1:1
     return val
 

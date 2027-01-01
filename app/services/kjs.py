@@ -37,6 +37,13 @@ KJS_PPH_21_26: dict[str, list[str]] = {
 #: Single KJS for SPT Masa PPN kurang bayar (KAP PPN 411211).
 KJS_PPN_MASA = "411211-100"
 
+#: KAP-KJS for SPT Tahunan PPh Orang Pribadi & Badan (PPh Pasal 25 & 29).
+KJS_PPH_25_OP = "411125-100"
+KJS_PPH_29_OP = "411125-200"
+KJS_PPH_25_BADAN = "411126-100"
+KJS_PPH_29_BADAN = "411126-200"
+KJS_PPH_FINAL_UMKM = "411128-420"
+
 #: Fallback KJS for a BPMP slip that carries no kap_kjs (PPh 21 masa default).
 KJS_BPMP_DEFAULT = "411121-100"
 
@@ -113,7 +120,10 @@ MANDIRI_KJS: tuple[str, ...] = (
     "411124-100",
     "411127-110",
     "411128-100",
+    "411128-420",
     "411122-100",
+    "411125-100",
+    "411126-100",
     "411618-100",
 )
 
@@ -123,7 +133,10 @@ MANDIRI_KJS_LABELS: dict[str, str] = {
     "411124-100": "PPh 23",
     "411127-110": "PPh 26",
     "411128-100": "PPh Final 4(2)",
+    "411128-420": "PPh Final UMKM 0,5% (PP 55/2022)",
     "411122-100": "PPh 22",
+    "411125-100": "Angsuran PPh Pasal 25 Orang Pribadi",
+    "411126-100": "Angsuran PPh Pasal 25 Badan",
     "411618-100": "Deposit (Top-up)",
 }
 

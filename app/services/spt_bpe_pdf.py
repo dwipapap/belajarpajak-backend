@@ -22,9 +22,21 @@ from app.services.pdf_kit import draw_learning_watermark
 _INK = (0.1, 0.1, 0.14)
 
 
+_TYPE_LABELS = {
+    "ppn": "SPT Masa PPN",
+    "pph_unifikasi": "SPT Masa PPh Unifikasi",
+    "pph_21_26": "SPT Masa PPh 21/26",
+    "pph21_26": "SPT Masa PPh 21/26",
+    "pph_op_tahunan": "SPT Tahunan PPh Orang Pribadi",
+    "pph_badan_tahunan": "SPT Tahunan PPh Badan",
+}
+
+
 def _status_label(tax_return: TaxReturn) -> str:
-    if tax_return.ppn_lebih_bayar > 0:
-        return f"Lebih Bayar — Rp{tax_return.ppn_lebih_bayar:,}".replace(",", ".")
+    calc_lb = int(((tax_return.payload or {}).get("calculated") or {}).get("pph_lebih_bayar", 0))
+    lebih = tax_return.ppn_lebih_bayar or calc_lb
+    if lebih > 0:
+        return f"Lebih Bayar — Rp{lebih:,}".replace(",", ".")
     if tax_return.amount_due > 0:
         return f"Kurang Bayar (lunas) — Rp{tax_return.amount_due:,}".replace(",", ".")
     return "Nihil"
@@ -76,10 +88,17 @@ def render_spt_bpe_pdf(tax_return: TaxReturn) -> bytes:
         if tax_return.submitted_at is not None
         else "-"
     )
+    is_annual = tax_return.return_type.value in ("pph_op_tahunan", "pph_badan_tahunan")
+    period_label = "Tahun Pajak" if is_annual else "Masa Pajak"
+    period_val = (
+        str(tax_return.tax_year)
+        if is_annual
+        else f"{tax_return.tax_month:02d}-{tax_return.tax_year}"
+    )
     y = top - 24 * mm
     rows = [
-        ("Jenis SPT", tax_return.return_type.value),
-        ("Masa Pajak", f"{tax_return.tax_month:02d}-{tax_return.tax_year}"),
+        ("Jenis SPT", _TYPE_LABELS.get(tax_return.return_type.value, tax_return.return_type.value)),
+        (period_label, period_val),
         ("Normal / Pembetulan", jenis),
         ("NPWP Penanda Tangan", tax_return.signer_npwp or "-"),
         ("Nama Penanda Tangan", tax_return.signer_name or "-"),

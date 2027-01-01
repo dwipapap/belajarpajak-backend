@@ -129,6 +129,8 @@ class TaxInvoiceBase(BaseModel):
     tax_month: int = Field(ge=1, le=12)
     tax_year: int = Field(ge=2020, le=2100)
     reference: str | None = Field(default=None, max_length=255)
+    additional_info_code: str | None = Field(default=None, max_length=32)
+    facility_stamp_code: str | None = Field(default=None, max_length=32)
 
     seller_npwp: str | None = Field(default=None, max_length=32)
     seller_name: str | None = Field(default=None, max_length=150)
@@ -168,6 +170,8 @@ class TaxInvoiceUpdate(BaseModel):
     tax_month: int | None = Field(default=None, ge=1, le=12)
     tax_year: int | None = Field(default=None, ge=2020, le=2100)
     reference: str | None = Field(default=None, max_length=255)
+    additional_info_code: str | None = Field(default=None, max_length=32)
+    facility_stamp_code: str | None = Field(default=None, max_length=32)
 
     seller_npwp: str | None = Field(default=None, max_length=32)
     seller_name: str | None = Field(default=None, max_length=150)
@@ -216,6 +220,8 @@ class TaxInvoiceRead(BaseModel):
     tax_month: int
     tax_year: int
     reference: str | None
+    additional_info_code: str | None = None
+    facility_stamp_code: str | None = None
 
     seller_npwp: str | None
     seller_name: str | None

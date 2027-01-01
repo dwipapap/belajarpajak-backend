@@ -13,8 +13,11 @@ The invoice objects are duck-typed so ``TaxInvoice`` and ``TaxInputInvoice``
 from __future__ import annotations
 
 import io
+import json
 import re
 from collections.abc import Sequence
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 import segno
@@ -78,6 +81,32 @@ def _fmt_rate(bp: int) -> str:
 
 def _enum_value(value: Any) -> str:
     return value.value if hasattr(value, "value") else str(value)
+
+
+@lru_cache(maxsize=1)
+def _facility_catalog() -> dict[str, dict[str, dict[str, str]]]:
+    catalog_path = Path(__file__).resolve().parents[1] / "data/kode_fasilitas_faktur.json"
+    if not catalog_path.is_file():
+        return {}
+    raw = json.loads(catalog_path.read_text(encoding="utf-8"))
+    out: dict[str, dict[str, dict[str, str]]] = {}
+    for tx_code, groups in raw.items():
+        out[tx_code] = {
+            group: {item["value"]: item["label"] for item in items}
+            for group, items in groups.items()
+        }
+    return out
+
+
+def _facility_label(tx_code: str | None, group: str, code: str | None) -> str | None:
+    if not code:
+        return None
+    catalog = _facility_catalog()
+    if tx_code and tx_code in catalog:
+        label = catalog[tx_code].get(group, {}).get(code)
+        if label:
+            return label
+    return code
 
 
 def _city(address: str | None) -> str | None:
@@ -211,6 +240,21 @@ class _Doc:
     def info_rows(self):
         inv = self.inv
         self.row([f"Kode dan Nomor Seri Faktur Pajak: {self.number}"])
+        tx_code = getattr(inv, "transaction_code", None)
+        add_info = _facility_label(
+            tx_code, "additional_info", getattr(inv, "additional_info_code", None)
+        )
+        stamp = _facility_label(
+            tx_code, "facility_stamp", getattr(inv, "facility_stamp_code", None)
+        )
+        facility_lines: list[str] = []
+        wrap_w = BX1 - BX0 - 2 * PAD
+        if add_info:
+            facility_lines.extend(self.wrap(f"Informasi Tambahan : {add_info}", wrap_w))
+        if stamp:
+            facility_lines.extend(self.wrap(f"Cap Fasilitas : {stamp}", wrap_w))
+        if facility_lines:
+            self.row(facility_lines)
         self.row(["Pengusaha Kena Pajak:"])
         self.row(
             [
