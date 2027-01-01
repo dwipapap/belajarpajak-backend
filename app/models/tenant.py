@@ -45,14 +45,14 @@ class Tenant(TimestampMixin, table=True):
 
     #: Superadmin module package (NULL = all modules allowed).
     allowed_modules: list[str] | None = Field(
-        default=None, sa_column=Column(JSONB(), nullable=True)
+        default=None, sa_column=Column(JSONB(none_as_null=True), nullable=True)
     )
     #: School admin active modules within allowed_modules (NULL = all allowed).
     enabled_modules: list[str] | None = Field(
-        default=None, sa_column=Column(JSONB(), nullable=True)
+        default=None, sa_column=Column(JSONB(none_as_null=True), nullable=True)
     )
     #: Learning settings dict (NULL = defaults).
     settings: dict[str, Any] | None = Field(
-        default=None, sa_column=Column(JSONB(), nullable=True)
+        default=None, sa_column=Column(JSONB(none_as_null=True), nullable=True)
     )
 

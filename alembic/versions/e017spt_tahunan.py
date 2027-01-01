@@ -41,7 +41,7 @@ def upgrade() -> None:
         ),
     )
     # Enable the two new annual SPT modules for existing tenants that already
-    # have explicit module lists configured (NULL already implies all modules).
+    # have explicit module lists configured (NULL/JSON null implies all modules).
     for col in ("allowed_modules", "enabled_modules"):
         for mod in ("spt_tahunan_op", "spt_tahunan_badan"):
             op.execute(
@@ -49,6 +49,7 @@ def upgrade() -> None:
                 UPDATE tenants
                 SET {col} = {col} || '["{mod}"]'::jsonb
                 WHERE {col} IS NOT NULL
+                  AND jsonb_typeof({col}) = 'array'
                   AND NOT ({col} ? '{mod}')
                 """
             )
