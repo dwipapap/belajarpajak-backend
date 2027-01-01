@@ -68,53 +68,41 @@ def list_dokumen_saya(
         )
     rows: list[DokumenSayaRow] = []
 
-    if jenis is None or jenis == "spt":
+    if jenis is None or jenis in ("spt", "bpe_spt"):
+        statuses = (TaxReturnStatus.reported,) if jenis == "bpe_spt" else _SPT_READY
         query = select(TaxReturn).where(
             TaxReturn.siswa_id == current_user.id,
-            TaxReturn.status.in_(_SPT_READY),
+            TaxReturn.status.in_(statuses),
         )
         if tahun is not None:
             query = query.where(TaxReturn.tax_year == tahun)
         for spt in session.exec(query.order_by(TaxReturn.id.desc())).all():
             annual = _is_tahunan(spt)
-            rows.append(
-                DokumenSayaRow(
-                    jenis="spt",
-                    nomor=f"SPT-{spt.id}",
-                    tanggal=spt.submitted_at or spt.updated_at,
-                    uraian=(
-                        f"SPT Tahunan {_spt_label(spt)} {spt.tax_year}"
-                        if annual
-                        else f"SPT Masa {_spt_label(spt)} {spt.tax_month:02d}/{spt.tax_year}"
-                    ),
-                    masa=str(spt.tax_year) if annual else f"{spt.tax_month:02d}/{spt.tax_year}",
-                    download_path=f"/api/v1/spt/{spt.id}/pdf",
+            label = _spt_label(spt)
+            masa = str(spt.tax_year) if annual else f"{spt.tax_month:02d}/{spt.tax_year}"
+            period_text = f"Tahunan {label} {spt.tax_year}" if annual else f"Masa {label} {masa}"
+            if jenis is None or jenis == "spt":
+                rows.append(
+                    DokumenSayaRow(
+                        jenis="spt",
+                        nomor=f"SPT-{spt.id}",
+                        tanggal=spt.submitted_at or spt.updated_at,
+                        uraian=f"SPT {period_text}",
+                        masa=masa,
+                        download_path=f"/api/v1/spt/{spt.id}/pdf",
+                    )
                 )
-            )
-
-    if jenis is None or jenis == "bpe_spt":
-        query = select(TaxReturn).where(
-            TaxReturn.siswa_id == current_user.id,
-            TaxReturn.status == TaxReturnStatus.reported,
-        )
-        if tahun is not None:
-            query = query.where(TaxReturn.tax_year == tahun)
-        for spt in session.exec(query.order_by(TaxReturn.id.desc())).all():
-            annual = _is_tahunan(spt)
-            rows.append(
-                DokumenSayaRow(
-                    jenis="bpe_spt",
-                    nomor=spt.bpe_number or "-",
-                    tanggal=spt.received_at,
-                    uraian=(
-                        f"BPE SPT Tahunan {_spt_label(spt)} {spt.tax_year}"
-                        if annual
-                        else f"BPE SPT Masa {_spt_label(spt)} {spt.tax_month:02d}/{spt.tax_year}"
-                    ),
-                    masa=str(spt.tax_year) if annual else f"{spt.tax_month:02d}/{spt.tax_year}",
-                    download_path=f"/api/v1/spt/{spt.id}/bpe",
+            if (jenis is None or jenis == "bpe_spt") and spt.status == TaxReturnStatus.reported:
+                rows.append(
+                    DokumenSayaRow(
+                        jenis="bpe_spt",
+                        nomor=spt.bpe_number or "-",
+                        tanggal=spt.received_at,
+                        uraian=f"BPE SPT {period_text}",
+                        masa=masa,
+                        download_path=f"/api/v1/spt/{spt.id}/bpe",
+                    )
                 )
-            )
 
     if jenis is None or jenis == "bukti_potong":
         query = select(WithholdingSlip).where(

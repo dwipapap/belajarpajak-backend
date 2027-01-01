@@ -440,17 +440,6 @@ def _unlisted_kjs_lines(
     return lines
 
 
-def _slip_pasal(slip: WithholdingSlip) -> str:
-    mapped = kjs.pasal_for_kjs(slip.kap_kjs or "")
-    if mapped:
-        return mapped
-    if slip.slip_type in (SlipType.bppu, SlipType.bp23):
-        return "pasal_23"
-    if slip.slip_type == SlipType.bpmp:
-        return "pasal_21"
-    return "pasal_26"
-
-
 def _slip_kjs(slip: WithholdingSlip) -> str:
     if slip.kap_kjs:
         return slip.kap_kjs

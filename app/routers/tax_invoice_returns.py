@@ -70,12 +70,19 @@ def _return_lines(session: Session, return_id: int) -> list[TaxInvoiceReturnLine
     )
 
 
-def to_read(session: Session, ret: TaxInvoiceReturn) -> TaxReturnRead:
-    invoice = session.get(TaxInputInvoice, ret.input_invoice_id)
+def _build_return_read(
+    ret: TaxInvoiceReturn,
+    invoice: TaxInputInvoice,
+    ret_lines: list[TaxInvoiceReturnLine],
+    originals_by_id: dict[int, TaxInputLine],
+    total_returned_by_line: dict[int, int],
+) -> TaxReturnRead:
     lines: list[TaxReturnLineRead] = []
-    for row in _return_lines(session, ret.id):
-        original = session.get(TaxInputLine, row.input_line_id)
-        returned = already_returned_milli(session, original.id, exclude_return_id=ret.id)
+    for row in ret_lines:
+        original = originals_by_id[row.input_line_id]
+        returned = total_returned_by_line.get(original.id, 0)
+        if ret.status == TaxInvoiceStatus.issued:
+            returned = max(returned - row.return_quantity_milli, 0)
         lines.append(
             TaxReturnLineRead(
                 id=row.id,
@@ -134,6 +141,70 @@ def to_read(session: Session, ret: TaxInvoiceReturn) -> TaxReturnRead:
         total_ppnbm=ret.total_ppnbm,
         lines=lines,
     )
+
+
+def _batch_to_read(session: Session, returns: list[TaxInvoiceReturn]) -> list[TaxReturnRead]:
+    if not returns:
+        return []
+    return_ids = [r.id for r in returns if r.id is not None]
+    invoice_ids = list({r.input_invoice_id for r in returns})
+    invoices_by_id = {
+        inv.id: inv
+        for inv in session.exec(
+            select(TaxInputInvoice).where(TaxInputInvoice.id.in_(invoice_ids))
+        ).all()
+    }
+    ret_lines_by_return: dict[int, list[TaxInvoiceReturnLine]] = {}
+    all_input_line_ids: set[int] = set()
+    for row in session.exec(
+        select(TaxInvoiceReturnLine)
+        .where(TaxInvoiceReturnLine.return_id.in_(return_ids))
+        .order_by(
+            TaxInvoiceReturnLine.return_id,
+            TaxInvoiceReturnLine.line_order,
+            TaxInvoiceReturnLine.id,
+        )
+    ).all():
+        ret_lines_by_return.setdefault(row.return_id, []).append(row)
+        all_input_line_ids.add(row.input_line_id)
+
+    originals_by_id: dict[int, TaxInputLine] = {}
+    total_returned_by_line: dict[int, int] = {}
+    if all_input_line_ids:
+        originals_by_id = {
+            line.id: line
+            for line in session.exec(
+                select(TaxInputLine).where(TaxInputLine.id.in_(all_input_line_ids))
+            ).all()
+        }
+        for line_id, qty in session.exec(
+            select(
+                TaxInvoiceReturnLine.input_line_id,
+                func.coalesce(func.sum(TaxInvoiceReturnLine.return_quantity_milli), 0),
+            )
+            .join(TaxInvoiceReturn, TaxInvoiceReturn.id == TaxInvoiceReturnLine.return_id)
+            .where(
+                TaxInvoiceReturnLine.input_line_id.in_(all_input_line_ids),
+                TaxInvoiceReturn.status == TaxInvoiceStatus.issued,
+            )
+            .group_by(TaxInvoiceReturnLine.input_line_id)
+        ).all():
+            total_returned_by_line[line_id] = int(qty)
+
+    return [
+        _build_return_read(
+            ret,
+            invoices_by_id[ret.input_invoice_id],
+            ret_lines_by_return.get(ret.id, []),
+            originals_by_id,
+            total_returned_by_line,
+        )
+        for ret in returns
+    ]
+
+
+def to_read(session: Session, ret: TaxInvoiceReturn) -> TaxReturnRead:
+    return _batch_to_read(session, [ret])[0]
 
 
 # --- access ------------------------------------------------------------------
@@ -350,7 +421,7 @@ def list_returns(
         )
     ).all()
     return TaxReturnListResponse(
-        items=[to_read(session, row) for row in rows], total=total, page=page, size=size
+        items=_batch_to_read(session, rows), total=total, page=page, size=size
     )
 
 
@@ -551,7 +622,7 @@ def list_keluaran_returns(
         .limit(size)
     ).all()
     return TaxReturnListResponse(
-        items=[to_read(session, row) for row in rows], total=total, page=page, size=size
+        items=_batch_to_read(session, rows), total=total, page=page, size=size
     )
 
 

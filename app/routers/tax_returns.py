@@ -133,20 +133,63 @@ def _get_accessible_return(
     return tax_return
 
 
-def return_to_read(session: Session, tax_return: TaxReturn) -> TaxReturnRead:
-    lines = session.exec(
-        select(TaxReturnLine)
-        .where(TaxReturnLine.return_id == tax_return.id)
-        .order_by(TaxReturnLine.id)
-    ).all()
-    owner = session.get(User, tax_return.siswa_id)
+def return_to_read(
+    session: Session,
+    tax_return: TaxReturn,
+    *,
+    lines: list[TaxReturnLine] | None = None,
+    siswa_name: str | None = None,
+    _owner_loaded: bool = False,
+) -> TaxReturnRead:
+    if lines is None:
+        lines = session.exec(
+            select(TaxReturnLine)
+            .where(TaxReturnLine.return_id == tax_return.id)
+            .order_by(TaxReturnLine.id)
+        ).all()
+    if not _owner_loaded:
+        owner = session.get(User, tax_return.siswa_id)
+        siswa_name = owner.full_name if owner else None
     return TaxReturnRead.model_validate(
         {
             **tax_return.model_dump(),
-            "siswa_name": owner.full_name if owner else None,
+            "siswa_name": siswa_name,
             "lines": [line.model_dump() for line in lines],
         }
     )
+
+
+def _batch_returns_to_read(session: Session, items: list[TaxReturn]) -> list[TaxReturnRead]:
+    if not items:
+        return []
+    return_ids = [item.id for item in items if item.id is not None]
+    siswa_ids = {item.siswa_id for item in items if item.siswa_id is not None}
+
+    lines_by_return: dict[int, list[TaxReturnLine]] = {}
+    if return_ids:
+        for line in session.exec(
+            select(TaxReturnLine)
+            .where(TaxReturnLine.return_id.in_(return_ids))
+            .order_by(TaxReturnLine.return_id, TaxReturnLine.id)
+        ).all():
+            lines_by_return.setdefault(line.return_id, []).append(line)
+
+    siswa_names: dict[int, str] = {}
+    if siswa_ids:
+        siswa_names = dict(
+            session.exec(select(User.id, User.full_name).where(User.id.in_(siswa_ids))).all()
+        )
+
+    return [
+        return_to_read(
+            session,
+            item,
+            lines=lines_by_return.get(item.id, []),
+            siswa_name=siswa_names.get(item.siswa_id),
+            _owner_loaded=True,
+        )
+        for item in items
+    ]
 
 
 def _reject_future_period(
@@ -244,7 +287,7 @@ def list_returns(
     total = session.exec(base_count).one()
     items = session.exec(base_items).all()
     return TaxReturnListResponse(
-        items=[return_to_read(session, item) for item in items],
+        items=_batch_returns_to_read(session, items),
         total=total,
     )
 
@@ -277,7 +320,7 @@ def list_guru_examples(
         select(TaxReturn).where(*conds).order_by(TaxReturn.id.desc()).limit(25)
     ).all()
     return TaxReturnListResponse(
-        items=[return_to_read(session, item) for item in items],
+        items=_batch_returns_to_read(session, items),
         total=len(items),
     )
 

@@ -9,9 +9,10 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date, datetime
 
-from sqlalchemy import and_
+from sqlalchemy import String, and_, cast, literal, union_all
 from sqlmodel import Session, func, select
 
+from app.models.angsuran import Angsuran, AngsuranStatus
 from app.models.assignment import Assignment, AssignmentSubmission
 from app.models.billing import BillingCode
 from app.models.enrollment import Enrollment
@@ -24,6 +25,7 @@ from app.models.enums import (
     TaxInvoiceStatus,
     TaxReturnStatus,
 )
+from app.models.pbk import PbkRequest, PbkStatus
 from app.models.school_class import SchoolClass
 from app.models.slip import WithholdingSlip
 from app.models.tagihan import Tagihan, TagihanStatus
@@ -182,48 +184,90 @@ def _pending_by_class(
     slip_types = _enabled_slip_types(effective)
     spt_types = enabled_spt_return_types(effective)
 
-    sources = []
+    branches = []
     if slip_types:
-        sources.append(
-            (
-                WithholdingSlip,
-                and_(
-                    WithholdingSlip.status == SlipStatus.issued,
-                    WithholdingSlip.slip_type.in_(slip_types),
-                ),
+        branches.append(
+            select(WithholdingSlip.class_id.label("cid"), func.count().label("n"))
+            .where(
+                WithholdingSlip.class_id.in_(class_ids),
+                WithholdingSlip.status == SlipStatus.issued,
+                WithholdingSlip.slip_type.in_(slip_types),
+                WithholdingSlip.score.is_(None),
             )
+            .group_by(WithholdingSlip.class_id)
         )
     if "faktur_keluaran" in effective:
-        sources.append((TaxInvoice, TaxInvoice.status == TaxInvoiceStatus.issued))
-    if "faktur_masukan" in effective:
-        sources.append(
-            (
-                TaxInputInvoice,
-                and_(
-                    TaxInputInvoice.credit_status == TaxInputCreditStatus.credited,
-                    TaxInputInvoice.status != TaxInvoiceStatus.invalid,
-                ),
+        branches.append(
+            select(TaxInvoice.class_id.label("cid"), func.count().label("n"))
+            .where(
+                TaxInvoice.class_id.in_(class_ids),
+                TaxInvoice.status == TaxInvoiceStatus.issued,
+                TaxInvoice.score.is_(None),
             )
+            .group_by(TaxInvoice.class_id)
+        )
+    if "faktur_masukan" in effective:
+        branches.append(
+            select(TaxInputInvoice.class_id.label("cid"), func.count().label("n"))
+            .where(
+                TaxInputInvoice.class_id.in_(class_ids),
+                TaxInputInvoice.credit_status == TaxInputCreditStatus.credited,
+                TaxInputInvoice.status != TaxInvoiceStatus.invalid,
+                TaxInputInvoice.score.is_(None),
+            )
+            .group_by(TaxInputInvoice.class_id)
         )
     if spt_types:
-        sources.append(
-            (
-                TaxReturn,
-                and_(
-                    TaxReturn.status == TaxReturnStatus.reported,
-                    TaxReturn.return_type.in_(spt_types),
-                ),
+        branches.append(
+            select(TaxReturn.class_id.label("cid"), func.count().label("n"))
+            .where(
+                TaxReturn.class_id.in_(class_ids),
+                TaxReturn.status == TaxReturnStatus.reported,
+                TaxReturn.return_type.in_(spt_types),
+                TaxReturn.score.is_(None),
             )
+            .group_by(TaxReturn.class_id)
         )
-    for model, cond in sources:
-        rows = session.exec(
-            select(model.class_id, func.count())
-            .where(model.class_id.in_(class_ids), cond, model.score.is_(None))
-            .group_by(model.class_id)
-        ).all()
-        for cid, n in rows:
-            result[cid] += n
+    if not branches:
+        return result
+    for cid, n in session.exec(union_all(*branches)).all():
+        result[cid] += int(n)
     return result
+
+
+def _guru_extra_counts(
+    session: Session, tenant_id: int | None, effective: set[str]
+) -> tuple[int, int, int]:
+    """Single SQL query for guru summary badges (pbk_pending, tagihan_open, angsuran_active)."""
+    if tenant_id is None:
+        return 0, 0, 0
+    zero = literal(0)
+    pbk_sq = (
+        select(func.count())
+        .select_from(PbkRequest)
+        .where(PbkRequest.tenant_id == tenant_id, PbkRequest.status == PbkStatus.diajukan)
+        .scalar_subquery()
+        if "pbk" in effective
+        else zero
+    )
+    tagihan_sq = (
+        select(func.count())
+        .select_from(Tagihan)
+        .where(Tagihan.tenant_id == tenant_id, Tagihan.status != TagihanStatus.lunas)
+        .scalar_subquery()
+        if "tagihan" in effective
+        else zero
+    )
+    angsuran_sq = (
+        select(func.count())
+        .select_from(Angsuran)
+        .where(Angsuran.tenant_id == tenant_id, Angsuran.status == AngsuranStatus.berjalan)
+        .scalar_subquery()
+        if "angsuran" in effective
+        else zero
+    )
+    row = session.exec(select(pbk_sq, tagihan_sq, angsuran_sq)).one()
+    return int(row[0]), int(row[1]), int(row[2])
 
 
 def build_guru_dashboard(
@@ -271,6 +315,9 @@ def build_guru_dashboard(
         )
         for c in own
     ]
+    pbk_pending, tagihan_open, angsuran_active = _guru_extra_counts(
+        session, guru.tenant_id, effective
+    )
     if class_id is None:
         return GuruDashboard(
             classes=options,
@@ -279,6 +326,9 @@ def build_guru_dashboard(
             grading_total=0,
             grading_by_module=[],
             grading_items=[],
+            pbk_pending=pbk_pending,
+            tagihan_open=tagihan_open,
+            angsuran_active=angsuran_active,
         )
 
     students = session.exec(
@@ -289,6 +339,8 @@ def build_guru_dashboard(
     ).all()
     sids = [s.id for s in students]
     prog: dict[int, dict] = {sid: defaultdict(int) | {"last": None} for sid in sids}
+    by_module: dict[str, int] = defaultdict(int)
+    pending_by_student: dict[int, int] = defaultdict(int)
 
     def touch(sid: int, key: str, n: int, last: datetime | None) -> None:
         p = prog.get(sid)
@@ -299,11 +351,16 @@ def build_guru_dashboard(
 
     if sids:
         if slip_types:
-            for sid, st, n, last in session.exec(
+            for sid, st_type, st, n, pend_n, last in session.exec(
                 select(
                     WithholdingSlip.siswa_id,
+                    WithholdingSlip.slip_type,
                     WithholdingSlip.status,
                     func.count(),
+                    func.count().filter(
+                        WithholdingSlip.status == SlipStatus.issued,
+                        WithholdingSlip.score.is_(None),
+                    ),
                     func.max(WithholdingSlip.updated_at),
                 )
                 .where(
@@ -311,7 +368,9 @@ def build_guru_dashboard(
                     WithholdingSlip.siswa_id.in_(sids),
                     WithholdingSlip.slip_type.in_(slip_types),
                 )
-                .group_by(WithholdingSlip.siswa_id, WithholdingSlip.status)
+                .group_by(
+                    WithholdingSlip.siswa_id, WithholdingSlip.slip_type, WithholdingSlip.status
+                )
             ).all():
                 if _val(st) == "issued":
                     touch(sid, "ebupot_issued", n, last)
@@ -319,13 +378,20 @@ def build_guru_dashboard(
                     touch(sid, "ebupot_draft", n, last)
                 else:
                     touch(sid, "other", n, last)
+                if pend_n:
+                    by_module[_val(st_type)] += int(pend_n)
+                    pending_by_student[sid] += int(pend_n)
 
         if "faktur_keluaran" in effective:
-            for sid, st, n, last in session.exec(
+            for sid, st, n, pend_n, last in session.exec(
                 select(
                     TaxInvoice.siswa_id,
                     TaxInvoice.status,
                     func.count(),
+                    func.count().filter(
+                        TaxInvoice.status == TaxInvoiceStatus.issued,
+                        TaxInvoice.score.is_(None),
+                    ),
                     func.max(TaxInvoice.updated_at),
                 )
                 .where(TaxInvoice.class_id == class_id, TaxInvoice.siswa_id.in_(sids))
@@ -337,13 +403,21 @@ def build_guru_dashboard(
                     n,
                     last,
                 )
+                if pend_n:
+                    by_module[MODULE_KELUARAN] += int(pend_n)
+                    pending_by_student[sid] += int(pend_n)
 
         if "faktur_masukan" in effective:
-            for sid, cs, n, last in session.exec(
+            for sid, cs, n, pend_n, last in session.exec(
                 select(
                     TaxInputInvoice.siswa_id,
                     TaxInputInvoice.credit_status,
                     func.count(),
+                    func.count().filter(
+                        TaxInputInvoice.credit_status == TaxInputCreditStatus.credited,
+                        TaxInputInvoice.status != TaxInvoiceStatus.invalid,
+                        TaxInputInvoice.score.is_(None),
+                    ),
                     func.max(TaxInputInvoice.updated_at),
                 )
                 .where(
@@ -358,14 +432,21 @@ def build_guru_dashboard(
                     n,
                     last,
                 )
+                if pend_n:
+                    by_module[MODULE_MASUKAN] += int(pend_n)
+                    pending_by_student[sid] += int(pend_n)
 
         if spt_types:
-            for sid, rt, st, n, last in session.exec(
+            for sid, rt, st, n, pend_n, last in session.exec(
                 select(
                     TaxReturn.siswa_id,
                     TaxReturn.return_type,
                     TaxReturn.status,
                     func.count(),
+                    func.count().filter(
+                        TaxReturn.status == TaxReturnStatus.reported,
+                        TaxReturn.score.is_(None),
+                    ),
                     func.max(TaxReturn.updated_at),
                 )
                 .where(
@@ -387,6 +468,9 @@ def build_guru_dashboard(
                     prog[sid][key] += n
                 else:
                     touch(sid, "other", n, last)
+                if pend_n:
+                    by_module[MODULE_SPT] += int(pend_n)
+                    pending_by_student[sid] += int(pend_n)
 
         for sid, n, last in session.exec(
             select(BillingCode.siswa_id, func.count(), func.max(BillingCode.updated_at))
@@ -399,85 +483,108 @@ def build_guru_dashboard(
         ).all():
             touch(sid, "billing_paid", n, last)
 
-    # Grading queue: exact counts per module + the newest items, class-scoped.
-    by_module: dict[str, int] = defaultdict(int)
+    # Grading queue: newest pending items across enabled tables in one UNION ALL.
     items: list[GradingItem] = []
     names = {s.id: s.full_name for s in students}
-    pending_by_student: dict[int, int] = defaultdict(int)
     (_, slip_w), (_, kel_w), (_, mas_w), (_, spt_w) = _guru_grading_conditions(
         class_id, effective
     )
-    for st_type, siswa_id, n in session.exec(
-        select(WithholdingSlip.slip_type, WithholdingSlip.siswa_id, func.count())
-        .where(slip_w)
-        .group_by(WithholdingSlip.slip_type, WithholdingSlip.siswa_id)
-    ).all():
-        by_module[_val(st_type)] += n
-        pending_by_student[siswa_id] += n
-    for model, cond, mod in (
-        (TaxInvoice, kel_w, MODULE_KELUARAN),
-        (TaxInputInvoice, mas_w, MODULE_MASUKAN),
-        (TaxReturn, spt_w, MODULE_SPT),
-    ):
-        for siswa_id, n in session.exec(
-            select(model.siswa_id, func.count()).where(cond).group_by(model.siswa_id)
-        ).all():
-            by_module[mod] += n
-            pending_by_student[siswa_id] += n
-
-    def _push(rows, module_of, title_of):
-        for r in rows:
-            items.append(
-                GradingItem(
-                    module=module_of(r),
-                    module_label=MODULE_LABELS.get(module_of(r), module_of(r)),
-                    id=r.id,
-                    title=title_of(r),
-                    period=_period(r.tax_month, r.tax_year),
-                    siswa_id=r.siswa_id,
-                    siswa_name=names.get(r.siswa_id, "-"),
-                    at=r.updated_at,
-                )
+    q_branches = []
+    if slip_types:
+        q_branches.append(
+            select(
+                cast(WithholdingSlip.slip_type, String).label("mod"),
+                WithholdingSlip.id.label("doc_id"),
+                func.coalesce(
+                    WithholdingSlip.recipient_name,
+                    WithholdingSlip.withholding_number,
+                    cast(literal(""), String),
+                ).label("title"),
+                WithholdingSlip.tax_month.label("tax_month"),
+                WithholdingSlip.tax_year.label("tax_year"),
+                WithholdingSlip.siswa_id.label("siswa_id"),
+                WithholdingSlip.updated_at.label("at"),
             )
-
-    _push(
-        session.exec(
-            select(WithholdingSlip)
             .where(slip_w)
             .order_by(WithholdingSlip.updated_at.desc())
             .limit(QUEUE_LIMIT)
-        ).all(),
-        lambda r: _val(r.slip_type),
-        lambda r: r.recipient_name or r.withholding_number or f"Bukti potong #{r.id}",
-    )
-    _push(
-        session.exec(
-            select(TaxInvoice)
+        )
+    if "faktur_keluaran" in effective:
+        q_branches.append(
+            select(
+                literal(MODULE_KELUARAN).label("mod"),
+                TaxInvoice.id.label("doc_id"),
+                func.coalesce(
+                    TaxInvoice.buyer_name,
+                    TaxInvoice.invoice_number,
+                    cast(literal(""), String),
+                ).label("title"),
+                TaxInvoice.tax_month.label("tax_month"),
+                TaxInvoice.tax_year.label("tax_year"),
+                TaxInvoice.siswa_id.label("siswa_id"),
+                TaxInvoice.updated_at.label("at"),
+            )
             .where(kel_w)
             .order_by(TaxInvoice.updated_at.desc())
             .limit(QUEUE_LIMIT)
-        ).all(),
-        lambda r: MODULE_KELUARAN,
-        lambda r: r.buyer_name or r.invoice_number or f"Faktur #{r.id}",
-    )
-    _push(
-        session.exec(
-            select(TaxInputInvoice)
+        )
+    if "faktur_masukan" in effective:
+        q_branches.append(
+            select(
+                literal(MODULE_MASUKAN).label("mod"),
+                TaxInputInvoice.id.label("doc_id"),
+                func.coalesce(
+                    TaxInputInvoice.seller_name,
+                    TaxInputInvoice.invoice_number,
+                    cast(literal(""), String),
+                ).label("title"),
+                TaxInputInvoice.tax_month.label("tax_month"),
+                TaxInputInvoice.tax_year.label("tax_year"),
+                TaxInputInvoice.siswa_id.label("siswa_id"),
+                TaxInputInvoice.updated_at.label("at"),
+            )
             .where(mas_w)
             .order_by(TaxInputInvoice.updated_at.desc())
             .limit(QUEUE_LIMIT)
-        ).all(),
-        lambda r: MODULE_MASUKAN,
-        lambda r: r.seller_name or r.invoice_number or f"Faktur #{r.id}",
-    )
-    _push(
-        session.exec(
-            select(TaxReturn).where(spt_w).order_by(TaxReturn.updated_at.desc()).limit(QUEUE_LIMIT)
-        ).all(),
-        lambda r: MODULE_SPT,
-        lambda r: SPT_TYPE_LABELS.get(_val(r.return_type), "SPT"),
-    )
-    items.sort(key=lambda i: i.at or datetime.min.replace(tzinfo=None), reverse=True)
+        )
+    if spt_types:
+        q_branches.append(
+            select(
+                literal(MODULE_SPT).label("mod"),
+                TaxReturn.id.label("doc_id"),
+                cast(TaxReturn.return_type, String).label("title"),
+                TaxReturn.tax_month.label("tax_month"),
+                TaxReturn.tax_year.label("tax_year"),
+                TaxReturn.siswa_id.label("siswa_id"),
+                TaxReturn.updated_at.label("at"),
+            )
+            .where(spt_w)
+            .order_by(TaxReturn.updated_at.desc())
+            .limit(QUEUE_LIMIT)
+        )
+    if q_branches:
+        for mod, doc_id, raw_title, tax_month, tax_year, siswa_id, at in session.exec(
+            union_all(*q_branches)
+        ).all():
+            if mod == MODULE_SPT:
+                title = SPT_TYPE_LABELS.get(raw_title, "SPT")
+            elif mod in (MODULE_KELUARAN, MODULE_MASUKAN):
+                title = raw_title or f"Faktur #{doc_id}"
+            else:
+                title = raw_title or f"Bukti potong #{doc_id}"
+            items.append(
+                GradingItem(
+                    module=mod,
+                    module_label=MODULE_LABELS.get(mod, mod),
+                    id=doc_id,
+                    title=title,
+                    period=_period(tax_month, tax_year),
+                    siswa_id=siswa_id,
+                    siswa_name=names.get(siswa_id, "-"),
+                    at=at,
+                )
+            )
+        items.sort(key=lambda i: i.at or datetime.min.replace(tzinfo=None), reverse=True)
 
     rows = []
     for s in students:
@@ -540,109 +647,308 @@ def build_guru_dashboard(
         ],
         grading_items=items[:QUEUE_LIMIT],
         tugas_pending_grading=int(tugas_pending),
+        pbk_pending=pbk_pending,
+        tagihan_open=tagihan_open,
+        angsuran_active=angsuran_active,
     )
 
 
 # --- Siswa ----------------------------------------------------------------------
 
 
-def _slip_doc(r: WithholdingSlip) -> SiswaDocument:
-    mod = _val(r.slip_type)
-    return SiswaDocument(
-        module=mod,
-        module_label=MODULE_LABELS.get(mod, mod),
-        id=r.id,
-        title=r.recipient_name or r.withholding_number or f"Bukti potong #{r.id}",
-        period=_period(r.tax_month, r.tax_year),
-        status=_val(r.status),
-        amount=r.income_tax,
-        score=r.score,
-        teacher_feedback=r.teacher_feedback,
-        at=r.updated_at,
-    )
-
-
-def _keluaran_doc(r: TaxInvoice) -> SiswaDocument:
-    return SiswaDocument(
-        module=MODULE_KELUARAN,
-        module_label=MODULE_LABELS[MODULE_KELUARAN],
-        id=r.id,
-        title=r.buyer_name or r.invoice_number or f"Faktur #{r.id}",
-        period=_period(r.tax_month, r.tax_year),
-        status=_val(r.status),
-        amount=r.total_ppn,
-        score=r.score,
-        teacher_feedback=r.teacher_feedback,
-        at=r.updated_at,
-    )
-
-
-def _masukan_doc(r: TaxInputInvoice) -> SiswaDocument:
-    return SiswaDocument(
-        module=MODULE_MASUKAN,
-        module_label=MODULE_LABELS[MODULE_MASUKAN],
-        id=r.id,
-        title=r.seller_name or r.invoice_number or f"Faktur #{r.id}",
-        period=_period(r.tax_month, r.tax_year),
-        status=_val(r.status),
-        amount=r.total_ppn,
-        score=r.score,
-        teacher_feedback=r.teacher_feedback,
-        at=r.updated_at,
-    )
-
-
-def _spt_doc(r: TaxReturn) -> SiswaDocument:
-    is_annual = _val(r.return_type) in ("pph_op_tahunan", "pph_badan_tahunan")
-    return SiswaDocument(
-        module=MODULE_SPT,
-        module_label="SPT Tahunan" if is_annual else MODULE_LABELS[MODULE_SPT],
-        id=r.id,
-        title=SPT_TYPE_LABELS.get(_val(r.return_type), "SPT"),
-        period=f"Tahun {r.tax_year}" if is_annual else _period(r.tax_month, r.tax_year),
-        status=_val(r.status),
-        amount=r.amount_due,
-        score=r.score,
-        teacher_feedback=r.teacher_feedback,
-        at=r.updated_at,
-    )
-
-
-def _newest(
+def _fetch_siswa_feed(
     session: Session,
     siswa_id: int,
-    limit: int,
     effective: set[str],
-    *,
-    scored: bool = False,
-) -> list[SiswaDocument]:
-    """Newest documents across enabled document tables (optionally only graded ones)."""
-    from app.core.modules import enabled_spt_return_types
+    slip_types: list,
+    spt_types: list,
+) -> tuple[list[SiswaTodo], list[SiswaDocument], list[SiswaDocument]]:
+    """Fetch todos, recent (6), and graded (4) across enabled tables in one UNION ALL query."""
+    branches = []
 
-    docs: list[SiswaDocument] = []
-    slip_types = _enabled_slip_types(effective)
-    spt_types = enabled_spt_return_types(effective)
+    def _add_branch(stmt):
+        branches.append(stmt)
 
-    sources = []
     if slip_types:
-        sources.append(
-            (WithholdingSlip, _slip_doc, [WithholdingSlip.slip_type.in_(slip_types)])
+        slip_base = select(
+            literal("todo_draft").label("bucket"),
+            cast(WithholdingSlip.slip_type, String).label("mod"),
+            WithholdingSlip.id.label("doc_id"),
+            func.coalesce(
+                WithholdingSlip.recipient_name,
+                WithholdingSlip.withholding_number,
+                cast(literal(""), String),
+            ).label("title"),
+            WithholdingSlip.tax_month.label("tax_month"),
+            WithholdingSlip.tax_year.label("tax_year"),
+            cast(WithholdingSlip.status, String).label("st"),
+            WithholdingSlip.income_tax.label("amount"),
+            WithholdingSlip.score.label("score"),
+            WithholdingSlip.teacher_feedback.label("feedback"),
+            WithholdingSlip.updated_at.label("at"),
+        ).where(WithholdingSlip.siswa_id == siswa_id, WithholdingSlip.slip_type.in_(slip_types))
+        _add_branch(
+            slip_base.where(WithholdingSlip.status == SlipStatus.draft)
+            .order_by(WithholdingSlip.updated_at.desc())
+            .limit(4)
         )
-    if "faktur_keluaran" in effective:
-        sources.append((TaxInvoice, _keluaran_doc, []))
-    if "faktur_masukan" in effective:
-        sources.append((TaxInputInvoice, _masukan_doc, []))
-    if spt_types:
-        sources.append((TaxReturn, _spt_doc, [TaxReturn.return_type.in_(spt_types)]))
+        _add_branch(
+            slip_base.with_only_columns(
+                literal("recent").label("bucket"), *slip_base.selected_columns[1:]
+            )
+            .order_by(WithholdingSlip.updated_at.desc())
+            .limit(6)
+        )
+        _add_branch(
+            slip_base.with_only_columns(
+                literal("graded").label("bucket"), *slip_base.selected_columns[1:]
+            )
+            .where(WithholdingSlip.score.is_not(None))
+            .order_by(WithholdingSlip.updated_at.desc())
+            .limit(4)
+        )
 
-    for model, conv, extra_conds in sources:
-        q = select(model).where(model.siswa_id == siswa_id, *extra_conds)
-        if scored:
-            q = q.where(model.score.is_not(None))
-        q = q.order_by(model.updated_at.desc()).limit(limit)
-        docs.extend(conv(r) for r in session.exec(q).all())
-    docs.sort(key=lambda d: d.at or datetime.min.replace(tzinfo=None), reverse=True)
-    return docs[:limit]
+    if "faktur_keluaran" in effective:
+        kel_base = select(
+            literal("todo_draft").label("bucket"),
+            literal(MODULE_KELUARAN).label("mod"),
+            TaxInvoice.id.label("doc_id"),
+            func.coalesce(
+                TaxInvoice.buyer_name,
+                TaxInvoice.invoice_number,
+                cast(literal(""), String),
+            ).label("title"),
+            TaxInvoice.tax_month.label("tax_month"),
+            TaxInvoice.tax_year.label("tax_year"),
+            cast(TaxInvoice.status, String).label("st"),
+            TaxInvoice.total_ppn.label("amount"),
+            TaxInvoice.score.label("score"),
+            TaxInvoice.teacher_feedback.label("feedback"),
+            TaxInvoice.updated_at.label("at"),
+        ).where(TaxInvoice.siswa_id == siswa_id)
+        _add_branch(
+            kel_base.where(TaxInvoice.status == TaxInvoiceStatus.draft)
+            .order_by(TaxInvoice.updated_at.desc())
+            .limit(3)
+        )
+        _add_branch(
+            kel_base.with_only_columns(
+                literal("recent").label("bucket"), *kel_base.selected_columns[1:]
+            )
+            .order_by(TaxInvoice.updated_at.desc())
+            .limit(6)
+        )
+        _add_branch(
+            kel_base.with_only_columns(
+                literal("graded").label("bucket"), *kel_base.selected_columns[1:]
+            )
+            .where(TaxInvoice.score.is_not(None))
+            .order_by(TaxInvoice.updated_at.desc())
+            .limit(4)
+        )
+
+    if "faktur_masukan" in effective:
+        mas_base = select(
+            literal("todo_masukan").label("bucket"),
+            literal(MODULE_MASUKAN).label("mod"),
+            TaxInputInvoice.id.label("doc_id"),
+            func.coalesce(
+                TaxInputInvoice.seller_name,
+                TaxInputInvoice.invoice_number,
+                cast(literal(""), String),
+            ).label("title"),
+            TaxInputInvoice.tax_month.label("tax_month"),
+            TaxInputInvoice.tax_year.label("tax_year"),
+            cast(TaxInputInvoice.status, String).label("st"),
+            TaxInputInvoice.total_ppn.label("amount"),
+            TaxInputInvoice.score.label("score"),
+            TaxInputInvoice.teacher_feedback.label("feedback"),
+            TaxInputInvoice.updated_at.label("at"),
+        ).where(TaxInputInvoice.siswa_id == siswa_id)
+        _add_branch(
+            mas_base.where(
+                TaxInputInvoice.credit_status == TaxInputCreditStatus.not_credited,
+                TaxInputInvoice.status != TaxInvoiceStatus.invalid,
+            )
+            .order_by(TaxInputInvoice.updated_at.desc())
+            .limit(3)
+        )
+        _add_branch(
+            mas_base.with_only_columns(
+                literal("recent").label("bucket"), *mas_base.selected_columns[1:]
+            )
+            .order_by(TaxInputInvoice.updated_at.desc())
+            .limit(6)
+        )
+        _add_branch(
+            mas_base.with_only_columns(
+                literal("graded").label("bucket"), *mas_base.selected_columns[1:]
+            )
+            .where(TaxInputInvoice.score.is_not(None))
+            .order_by(TaxInputInvoice.updated_at.desc())
+            .limit(4)
+        )
+
+    if spt_types:
+        spt_base = select(
+            literal("todo_spt").label("bucket"),
+            cast(TaxReturn.return_type, String).label("mod"),
+            TaxReturn.id.label("doc_id"),
+            cast(TaxReturn.return_type, String).label("title"),
+            TaxReturn.tax_month.label("tax_month"),
+            TaxReturn.tax_year.label("tax_year"),
+            cast(TaxReturn.status, String).label("st"),
+            TaxReturn.amount_due.label("amount"),
+            TaxReturn.score.label("score"),
+            TaxReturn.teacher_feedback.label("feedback"),
+            TaxReturn.updated_at.label("at"),
+        ).where(TaxReturn.siswa_id == siswa_id, TaxReturn.return_type.in_(spt_types))
+        _add_branch(
+            spt_base.where(TaxReturn.status != TaxReturnStatus.reported)
+            .order_by(TaxReturn.updated_at.desc())
+            .limit(4)
+        )
+        _add_branch(
+            spt_base.with_only_columns(
+                literal("recent").label("bucket"), *spt_base.selected_columns[1:]
+            )
+            .order_by(TaxReturn.updated_at.desc())
+            .limit(6)
+        )
+        _add_branch(
+            spt_base.with_only_columns(
+                literal("graded").label("bucket"), *spt_base.selected_columns[1:]
+            )
+            .where(TaxReturn.score.is_not(None))
+            .order_by(TaxReturn.updated_at.desc())
+            .limit(4)
+        )
+
+    _add_branch(
+        select(
+            literal("todo_billing").label("bucket"),
+            literal("billing").label("mod"),
+            BillingCode.id.label("doc_id"),
+            BillingCode.code.label("title"),
+            literal(0).label("tax_month"),
+            literal(0).label("tax_year"),
+            cast(BillingCode.status, String).label("st"),
+            BillingCode.amount.label("amount"),
+            cast(literal(None), BillingCode.amount.type).label("score"),
+            cast(literal(None), String).label("feedback"),
+            BillingCode.updated_at.label("at"),
+        )
+        .where(BillingCode.siswa_id == siswa_id, BillingCode.status == BillingStatus.unpaid)
+        .order_by(BillingCode.updated_at.desc())
+        .limit(3)
+    )
+
+    todos: list[SiswaTodo] = []
+    recent: list[SiswaDocument] = []
+    graded: list[SiswaDocument] = []
+    rows = session.exec(union_all(*branches)).all()
+
+    for (
+        bucket, mod, doc_id, raw_title, tax_month, tax_year, st, amount, score, feedback, at
+    ) in rows:
+        is_spt = bucket == "todo_spt" or mod in SPT_TYPE_LABELS
+        if bucket == "todo_billing":
+            todos.append(
+                SiswaTodo(
+                    kind="billing",
+                    module="billing",
+                    id=doc_id,
+                    title=f"Bayar kode billing {raw_title}",
+                    detail=f"Rp {int(amount or 0):,}".replace(",", "."),
+                    module_label="Pembayaran",
+                    at=at,
+                )
+            )
+            continue
+
+        if is_spt:
+            is_annual = mod in ("pph_op_tahunan", "pph_badan_tahunan")
+            doc = SiswaDocument(
+                module=MODULE_SPT,
+                module_label="SPT Tahunan" if is_annual else MODULE_LABELS[MODULE_SPT],
+                id=doc_id,
+                title=SPT_TYPE_LABELS.get(mod, "SPT"),
+                period=f"Tahun {tax_year}" if is_annual else _period(tax_month, tax_year),
+                status=st,
+                amount=amount,
+                score=score,
+                teacher_feedback=feedback,
+                at=at,
+            )
+        else:
+            fallback = (
+                f"Faktur #{doc_id}"
+                if mod in (MODULE_KELUARAN, MODULE_MASUKAN)
+                else f"Bukti potong #{doc_id}"
+            )
+            doc = SiswaDocument(
+                module=mod,
+                module_label=MODULE_LABELS.get(mod, mod),
+                id=doc_id,
+                title=raw_title or fallback,
+                period=_period(tax_month, tax_year),
+                status=st,
+                amount=amount,
+                score=score,
+                teacher_feedback=feedback,
+                at=at,
+            )
+
+        if bucket == "recent":
+            recent.append(doc)
+        elif bucket == "graded":
+            graded.append(doc)
+        elif bucket == "todo_draft":
+            prefix = (
+                "Terbitkan faktur keluaran"
+                if doc.module == MODULE_KELUARAN
+                else f"Terbitkan {doc.module_label}"
+            )
+            todos.append(
+                SiswaTodo(
+                    kind="draft",
+                    module=doc.module,
+                    id=doc.id,
+                    title=f"{prefix}: {doc.title}",
+                    detail=doc.period,
+                    module_label=doc.module_label,
+                    at=doc.at,
+                )
+            )
+        elif bucket == "todo_spt":
+            todos.append(
+                SiswaTodo(
+                    kind="spt",
+                    module=doc.module,
+                    id=doc.id,
+                    title=f"Laporkan {doc.title}",
+                    detail=doc.period,
+                    module_label=doc.module_label,
+                    at=doc.at,
+                )
+            )
+        elif bucket == "todo_masukan":
+            todos.append(
+                SiswaTodo(
+                    kind="masukan",
+                    module=doc.module,
+                    id=doc.id,
+                    title=f"Kreditkan faktur masukan: {doc.title}",
+                    detail=doc.period,
+                    module_label=doc.module_label,
+                    at=doc.at,
+                )
+            )
+
+    min_dt = datetime.min.replace(tzinfo=None)
+    recent.sort(key=lambda d: d.at or min_dt, reverse=True)
+    graded.sort(key=lambda d: d.at or min_dt, reverse=True)
+    return todos, recent[:6], graded[:4]
 
 
 def build_siswa_dashboard(session: Session, siswa: User) -> SiswaDashboard:
@@ -654,15 +960,36 @@ def build_siswa_dashboard(session: Session, siswa: User) -> SiswaDashboard:
     slip_types = _enabled_slip_types(effective)
     spt_types = enabled_spt_return_types(effective)
 
-    classes = session.exec(
-        select(func.count()).select_from(Enrollment).where(Enrollment.siswa_id == sid)
-    ).one()
+    classes_sq = (
+        select(func.count())
+        .select_from(Enrollment)
+        .where(Enrollment.siswa_id == sid)
+        .scalar_subquery()
+    )
+    tagihan_sq = (
+        select(func.count())
+        .select_from(Tagihan)
+        .where(Tagihan.user_id == sid, Tagihan.status != TagihanStatus.lunas)
+        .scalar_subquery()
+        if "tagihan" in effective
+        else literal(0)
+    )
+    classes, tagihan_open = session.exec(select(classes_sq, tagihan_sq)).one()
+
+    grades = SiswaGradeStats()
+    total_score = 0
 
     ebupot = StatusCounts()
     by_type: dict[str, StatusCounts] = {}
     if slip_types:
-        for st_type, st, n in session.exec(
-            select(WithholdingSlip.slip_type, WithholdingSlip.status, func.count())
+        for st_type, st, n, graded_n, graded_sum in session.exec(
+            select(
+                WithholdingSlip.slip_type,
+                WithholdingSlip.status,
+                func.count(),
+                func.count(WithholdingSlip.score),
+                func.coalesce(func.sum(WithholdingSlip.score), 0),
+            )
             .where(
                 WithholdingSlip.siswa_id == sid,
                 WithholdingSlip.slip_type.in_(slip_types),
@@ -674,24 +1001,41 @@ def build_siswa_dashboard(session: Session, siswa: User) -> SiswaDashboard:
             setattr(ebupot, _val(st), getattr(ebupot, _val(st)) + n)
             bucket.total += n
             ebupot.total += n
+            grades.reviewed += int(graded_n)
+            total_score += int(graded_sum)
 
     keluaran = StatusCounts()
     if "faktur_keluaran" in effective:
-        for st, n in session.exec(
-            select(TaxInvoice.status, func.count())
+        for st, n, graded_n, graded_sum in session.exec(
+            select(
+                TaxInvoice.status,
+                func.count(),
+                func.count(TaxInvoice.score),
+                func.coalesce(func.sum(TaxInvoice.score), 0),
+            )
             .where(TaxInvoice.siswa_id == sid)
             .group_by(TaxInvoice.status)
         ).all():
             setattr(keluaran, _val(st), n)
             keluaran.total += n
+            grades.reviewed += int(graded_n)
+            total_score += int(graded_sum)
 
     masukan = SiswaMasukanCounts()
     if "faktur_masukan" in effective:
-        for st, cs, n in session.exec(
-            select(TaxInputInvoice.status, TaxInputInvoice.credit_status, func.count())
+        for st, cs, n, graded_n, graded_sum in session.exec(
+            select(
+                TaxInputInvoice.status,
+                TaxInputInvoice.credit_status,
+                func.count(),
+                func.count(TaxInputInvoice.score),
+                func.coalesce(func.sum(TaxInputInvoice.score), 0),
+            )
             .where(TaxInputInvoice.siswa_id == sid)
             .group_by(TaxInputInvoice.status, TaxInputInvoice.credit_status)
         ).all():
+            grades.reviewed += int(graded_n)
+            total_score += int(graded_sum)
             if _val(st) == "invalid":
                 continue
             setattr(masukan, _val(cs), getattr(masukan, _val(cs)) + n)
@@ -699,16 +1043,23 @@ def build_siswa_dashboard(session: Session, siswa: User) -> SiswaDashboard:
 
     spt = SiswaSptCounts()
     if spt_types:
-        for st, n in session.exec(
-            select(TaxReturn.status, func.count())
+        for st, n, graded_n, graded_sum in session.exec(
+            select(
+                TaxReturn.status,
+                func.count(),
+                func.count(TaxReturn.score),
+                func.coalesce(func.sum(TaxReturn.score), 0),
+            )
             .where(TaxReturn.siswa_id == sid, TaxReturn.return_type.in_(spt_types))
             .group_by(TaxReturn.status)
         ).all():
             setattr(spt, _val(st), n)
             spt.total += n
+            grades.reviewed += int(graded_n)
+            total_score += int(graded_sum)
         spt.unreported = spt.draft + spt.awaiting_payment
 
-    billing = SiswaBillingCounts()
+    billing = SiswaBillingCounts(tagihan_open=int(tagihan_open))
     for st, n, amt in session.exec(
         select(BillingCode.status, func.count(), func.coalesce(func.sum(BillingCode.amount), 0))
         .where(BillingCode.siswa_id == sid)
@@ -719,171 +1070,37 @@ def build_siswa_dashboard(session: Session, siswa: User) -> SiswaDashboard:
             billing.unpaid_amount = int(amt)
         elif _val(st) == "paid":
             billing.paid = n
-    if "tagihan" in effective:
-        billing.tagihan_open = session.exec(
-            select(func.count())
-            .select_from(Tagihan)
-            .where(Tagihan.user_id == sid, Tagihan.status != TagihanStatus.lunas)
-        ).one()
-    else:
-        billing.tagihan_open = 0
 
-    grades = SiswaGradeStats()
-    total_score = 0
-    grade_sources = []
-    if slip_types:
-        grade_sources.append(
-            (WithholdingSlip, [WithholdingSlip.slip_type.in_(slip_types)])
-        )
-    if "faktur_keluaran" in effective:
-        grade_sources.append((TaxInvoice, []))
-    if "faktur_masukan" in effective:
-        grade_sources.append((TaxInputInvoice, []))
-    if spt_types:
-        grade_sources.append((TaxReturn, [TaxReturn.return_type.in_(spt_types)]))
-
-    for model, extra_conds in grade_sources:
-        n, s = session.exec(
-            select(func.count(), func.coalesce(func.sum(model.score), 0)).where(
-                model.siswa_id == sid, model.score.is_not(None), *extra_conds
-            )
-        ).one()
-        grades.reviewed += n
-        total_score += int(s)
     if grades.reviewed:
         grades.average = round(total_score / grades.reviewed, 1)
 
-    # To-do list from real rows: drafts, unreported SPT, unpaid billing, uncredited masukan.
-    todos: list[SiswaTodo] = []
-    if slip_types:
-        for r in session.exec(
-            select(WithholdingSlip)
-            .where(
-                WithholdingSlip.siswa_id == sid,
-                WithholdingSlip.status == SlipStatus.draft,
-                WithholdingSlip.slip_type.in_(slip_types),
-            )
-            .order_by(WithholdingSlip.updated_at.desc())
-            .limit(4)
-        ).all():
-            d = _slip_doc(r)
-            todos.append(
-                SiswaTodo(
-                    kind="draft",
-                    module=d.module,
-                    id=d.id,
-                    title=f"Terbitkan {d.module_label}: {d.title}",
-                    detail=d.period,
-                    module_label=d.module_label,
-                    at=d.at,
-                )
-            )
-    if "faktur_keluaran" in effective:
-        for r in session.exec(
-            select(TaxInvoice)
-            .where(TaxInvoice.siswa_id == sid, TaxInvoice.status == TaxInvoiceStatus.draft)
-            .order_by(TaxInvoice.updated_at.desc())
-            .limit(3)
-        ).all():
-            d = _keluaran_doc(r)
-            todos.append(
-                SiswaTodo(
-                    kind="draft",
-                    module=d.module,
-                    id=d.id,
-                    title=f"Terbitkan faktur keluaran: {d.title}",
-                    detail=d.period,
-                    module_label=d.module_label,
-                    at=d.at,
-                )
-            )
-    if spt_types:
-        for r in session.exec(
-            select(TaxReturn)
-            .where(
-                TaxReturn.siswa_id == sid,
-                TaxReturn.status != TaxReturnStatus.reported,
-                TaxReturn.return_type.in_(spt_types),
-            )
-            .order_by(TaxReturn.updated_at.desc())
-            .limit(4)
-        ).all():
-            d = _spt_doc(r)
-            todos.append(
-                SiswaTodo(
-                    kind="spt",
-                    module=d.module,
-                    id=d.id,
-                    title=f"Laporkan {d.title}",
-                    detail=d.period,
-                    module_label=d.module_label,
-                    at=d.at,
-                )
-            )
-    for r in session.exec(
-        select(BillingCode)
-        .where(BillingCode.siswa_id == sid, BillingCode.status == BillingStatus.unpaid)
-        .order_by(BillingCode.updated_at.desc())
-        .limit(3)
-    ).all():
-        todos.append(
-            SiswaTodo(
-                kind="billing",
-                module="billing",
-                id=r.id,
-                title=f"Bayar kode billing {r.code}",
-                detail=f"Rp {r.amount:,}".replace(",", "."),
-                module_label="Pembayaran",
-                at=r.updated_at,
-            )
-        )
-    if "faktur_masukan" in effective:
-        for r in session.exec(
-            select(TaxInputInvoice)
-            .where(
-                TaxInputInvoice.siswa_id == sid,
-                TaxInputInvoice.credit_status == TaxInputCreditStatus.not_credited,
-                TaxInputInvoice.status != TaxInvoiceStatus.invalid,
-            )
-            .order_by(TaxInputInvoice.updated_at.desc())
-            .limit(3)
-        ).all():
-            d = _masukan_doc(r)
-            todos.append(
-                SiswaTodo(
-                    kind="masukan",
-                    module=d.module,
-                    id=d.id,
-                    title=f"Kreditkan faktur masukan: {d.title}",
-                    detail=d.period,
-                    module_label=d.module_label,
-                    at=d.at,
-                )
-            )
+    todos, recent, graded = _fetch_siswa_feed(session, sid, effective, slip_types, spt_types)
 
-    # Open assignments (published in enrolled classes without a submission from this siswa)
+    # Open assignments (top 4 + exact total via window count)
     allowed_doc_types = enabled_assignment_doc_types(effective)
+    open_tugas_count = 0
+    open_assignments: list[Assignment] = []
     if "tugas" in effective and allowed_doc_types:
         enrolled_cids = select(Enrollment.class_id).where(Enrollment.siswa_id == sid)
         submitted_aids = select(AssignmentSubmission.assignment_id).where(
             AssignmentSubmission.siswa_id == sid
         )
-        open_assignments = list(
-            session.exec(
-                select(Assignment)
-                .where(
-                    Assignment.class_id.in_(enrolled_cids),
-                    Assignment.status == AssignmentStatus.published,
-                    Assignment.doc_type.in_(allowed_doc_types),
-                    Assignment.id.not_in(submitted_aids),
-                )
-                .order_by(Assignment.due_at.asc().nulls_last(), Assignment.id.desc())
-            ).all()
-        )
-    else:
-        open_assignments = []
-    open_tugas_count = len(open_assignments)
-    for a in open_assignments[:4]:
+        open_rows = session.exec(
+            select(Assignment, func.count().over().label("_total"))
+            .where(
+                Assignment.class_id.in_(enrolled_cids),
+                Assignment.status == AssignmentStatus.published,
+                Assignment.doc_type.in_(allowed_doc_types),
+                Assignment.id.not_in(submitted_aids),
+            )
+            .order_by(Assignment.due_at.asc().nulls_last(), Assignment.id.desc())
+            .limit(4)
+        ).all()
+        if open_rows:
+            open_tugas_count = int(open_rows[0][1])
+            open_assignments = [r[0] for r in open_rows]
+
+    for a in open_assignments:
         due_str = (
             f"Tenggat: {a.due_at.strftime('%d/%m/%Y %H:%M')}"
             if a.due_at
@@ -911,7 +1128,7 @@ def build_siswa_dashboard(session: Session, siswa: User) -> SiswaDashboard:
     )
 
     return SiswaDashboard(
-        classes=classes,
+        classes=int(classes),
         ebupot=ebupot,
         ebupot_by_type=by_type,
         faktur_keluaran=keluaran,
@@ -922,8 +1139,8 @@ def build_siswa_dashboard(session: Session, siswa: User) -> SiswaDashboard:
         todos=todos,
         todo_total=todo_total,
         open_tugas_count=open_tugas_count,
-        recent=_newest(session, sid, 6, effective),
-        graded=_newest(session, sid, 4, effective, scored=True),
+        recent=recent,
+        graded=graded,
     )
 
 

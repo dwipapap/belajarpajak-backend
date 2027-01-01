@@ -76,7 +76,6 @@ def sinkronisasi_deposit(session: Session, user: User) -> int:
     tidak ada yang baru). Idempoten: billing yang sudah punya mutasi
     ``topup`` dilewati.
     """
-    account = get_or_create_account(session, user)
     paid = session.exec(
         select(BillingCode).where(
             BillingCode.siswa_id == user.id,
@@ -85,16 +84,22 @@ def sinkronisasi_deposit(session: Session, user: User) -> int:
             BillingCode.status == BillingStatus.paid,
         )
     ).all()
-    credited = 0
-    for billing in paid:
-        exists = session.exec(
-            select(DepositMutation).where(
+    if not paid:
+        return 0
+    account = get_or_create_account(session, user)
+    paid_ids = [b.id for b in paid if b.id is not None]
+    existing_refs = set(
+        session.exec(
+            select(DepositMutation.ref_id).where(
                 DepositMutation.account_id == account.id,
                 DepositMutation.ref_type == "billing",
-                DepositMutation.ref_id == billing.id,
+                DepositMutation.ref_id.in_(paid_ids),
             )
-        ).first()
-        if exists is not None:
+        ).all()
+    )
+    credited = 0
+    for billing in paid:
+        if billing.id in existing_refs:
             continue
         session.add(
             DepositMutation(
@@ -108,8 +113,9 @@ def sinkronisasi_deposit(session: Session, user: User) -> int:
         )
         account.saldo += billing.amount
         credited += billing.amount
-    session.add(account)
-    session.flush()
+    if credited > 0:
+        session.add(account)
+        session.flush()
     return credited
 
 
@@ -139,9 +145,14 @@ def _to_read(session: Session, account: DepositAccount) -> DepositRead:
 @router.get("", response_model=DepositRead, dependencies=[_read_roles])
 def get_my_deposit(current_user: CurrentUser, session: SessionDep) -> DepositRead:
     """Saldo + mutasi milik sendiri (sinkronisasi top-up berjalan dulu)."""
-    sinkronisasi_deposit(session, current_user)
-    session.commit()
-    account = get_or_create_account(session, current_user)
+    credited = sinkronisasi_deposit(session, current_user)
+    if credited > 0:
+        session.commit()
+    account = session.exec(
+        select(DepositAccount).where(DepositAccount.user_id == current_user.id)
+    ).first()
+    if account is None:
+        return DepositRead(saldo=0, mutasi=[])
     return _to_read(session, account)
 
 
@@ -149,9 +160,12 @@ def get_my_deposit(current_user: CurrentUser, session: SessionDep) -> DepositRea
 def sinkron_deposit(current_user: CurrentUser, session: SessionDep) -> dict:
     """Kreditkan billing mandiri deposit yang paid tapi belum termutasi."""
     credited = sinkronisasi_deposit(session, current_user)
-    session.commit()
-    account = get_or_create_account(session, current_user)
-    return {"dikreditkan": credited, "saldo": account.saldo}
+    if credited > 0:
+        session.commit()
+    account = session.exec(
+        select(DepositAccount).where(DepositAccount.user_id == current_user.id)
+    ).first()
+    return {"dikreditkan": credited, "saldo": account.saldo if account else 0}
 
 
 @router.get("/tenant", response_model=list[RekapRow], dependencies=[_tenant_roles])

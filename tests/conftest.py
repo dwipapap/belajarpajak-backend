@@ -7,6 +7,10 @@ message rather than failing noisily. Seed data is ensured once per session.
 
 from __future__ import annotations
 
+import os
+
+os.environ.setdefault("PAJAKSIM_BCRYPT_ROUNDS", "4")
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.engine import make_url

@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlmodel import func, select
 
 from app.core.deps import CurrentUser, SessionDep, require_roles
+from app.core.helpers import resolve_target_tenant as _resolve_target_tenant
 from app.core.modules import (
     ALL_MODULE_KEYS,
     ALL_MODULE_SET,
@@ -37,38 +38,6 @@ router = APIRouter(prefix="/pengaturan", tags=["pengaturan"])
 
 _admin_or_superadmin = Depends(require_roles(Role.admin, Role.superadmin))
 _superadmin_only = Depends(require_roles(Role.superadmin))
-
-
-def _resolve_target_tenant(
-    session: SessionDep,
-    current_user: User,
-    tenant_id: int | None,
-) -> Tenant:
-    if current_user.role == Role.superadmin:
-        if tenant_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Parameter tenant_id wajib diisi oleh superadmin",
-            )
-        target_id = tenant_id
-    else:
-        if tenant_id is not None and tenant_id != current_user.tenant_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Anda hanya dapat mengakses pengaturan instansi Anda sendiri",
-            )
-        target_id = current_user.tenant_id
-
-    if target_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Instansi tidak ditemukan"
-        )
-    tenant = session.get(Tenant, target_id)
-    if tenant is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Instansi tidak ditemukan"
-        )
-    return tenant
 
 
 def _build_pengaturan_read(session: SessionDep, tenant: Tenant) -> PengaturanRead:

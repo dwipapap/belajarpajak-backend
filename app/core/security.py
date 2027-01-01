@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -10,7 +11,18 @@ from passlib.context import CryptContext
 
 from app.core.config import settings
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+def _build_pwd_context() -> CryptContext:
+    raw = os.environ.get("PAJAKSIM_BCRYPT_ROUNDS")
+    if raw is None or raw.strip() == "":
+        return CryptContext(schemes=["bcrypt"], deprecated="auto")
+    rounds = int(raw)
+    if not 4 <= rounds <= 12:
+        raise ValueError("PAJAKSIM_BCRYPT_ROUNDS must be between 4 and 12")
+    return CryptContext(schemes=["bcrypt"], deprecated="auto", bcrypt__rounds=rounds)
+
+
+pwd_context = _build_pwd_context()
 
 TOKEN_TYPE_ACCESS = "access"
 TOKEN_TYPE_REFRESH = "refresh"

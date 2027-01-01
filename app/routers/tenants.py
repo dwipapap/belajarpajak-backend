@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlmodel import func, select
 
 from app.core.deps import CurrentUser, SessionDep, require_roles
+from app.core.helpers import add_months as _add_months
 from app.core.security import hash_password
 from app.models.assignment import Assignment, AssignmentSubmission
 from app.models.billing import BillingCode
@@ -42,21 +43,6 @@ from app.services.audit import log_action
 router = APIRouter(prefix="/tenants", tags=["tenants"])
 
 _superadmin = Depends(require_roles(Role.superadmin))
-
-
-def _month_length(year: int, month: int) -> int:
-    if month == 2:
-        leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
-        return 29 if leap else 28
-    return [31, 0, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
-
-
-def _add_months(base: date, months: int) -> date:
-    month = base.month - 1 + months
-    year = base.year + month // 12
-    month = month % 12 + 1
-    # Clamp the day to the month length (28..31).
-    return date(year, month, min(base.day, _month_length(year, month)))
 
 
 def _compute_validity(months: int, base: date | None = None) -> date:

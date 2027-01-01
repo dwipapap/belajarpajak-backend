@@ -76,6 +76,9 @@ class GuruDashboard(BaseModel):
     grading_by_module: list[GradingModuleCount]
     grading_items: list[GradingItem]
     tugas_pending_grading: int = 0
+    pbk_pending: int = 0
+    tagihan_open: int = 0
+    angsuran_active: int = 0
 
 
 # --- Siswa dashboard ----------------------------------------------------------

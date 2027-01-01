@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
-from sqlmodel import Session, select
+from sqlmodel import Session, func, select
 
 from app.core.deps import CurrentUser, SessionDep, require_roles
 from app.models.assignment import Assignment, AssignmentSubmission
@@ -283,6 +283,42 @@ def _require_guru_owned_assignment(
     return assignment
 
 
+def _batch_resolve_documents(
+    session: Session, doc_type: AssignmentDocType | str, doc_ids: list[int]
+) -> dict[int, Any]:
+    """Batch-fetch underlying document rows for a single assignment's doc_type."""
+    ids = list(set(doc_ids))
+    if not ids:
+        return {}
+    dtype = AssignmentDocType(doc_type)
+    if dtype in SLIP_DOC_TYPES:
+        rows = session.exec(
+            select(WithholdingSlip).where(
+                WithholdingSlip.id.in_(ids),
+                WithholdingSlip.slip_type == SLIP_DOC_TYPES[dtype],
+            )
+        ).all()
+        return {r.id: r for r in rows}
+    if dtype == AssignmentDocType.faktur_keluaran:
+        return {
+            r.id: r for r in session.exec(select(TaxInvoice).where(TaxInvoice.id.in_(ids))).all()
+        }
+    if dtype == AssignmentDocType.faktur_masukan:
+        return {
+            r.id: r
+            for r in session.exec(select(TaxInputInvoice).where(TaxInputInvoice.id.in_(ids))).all()
+        }
+    if dtype in SPT_DOC_TYPES:
+        rows = session.exec(
+            select(TaxReturn).where(
+                TaxReturn.id.in_(ids),
+                TaxReturn.return_type.in_(SPT_DOC_TYPES[dtype]),
+            )
+        ).all()
+        return {r.id: r for r in rows}
+    return {}
+
+
 def _build_submission_read(
     session: Session,
     assignment: Assignment,
@@ -290,6 +326,8 @@ def _build_submission_read(
     sub: AssignmentSubmission | None,
     *,
     hide_auto_checks: bool = False,
+    doc: Any = None,
+    _doc_loaded: bool = False,
 ) -> SubmissionRead:
     nis = siswa.username or siswa.email
     if sub is None:
@@ -302,7 +340,8 @@ def _build_submission_read(
             siswa_email=siswa.email,
             submitted=False,
         )
-    doc = _resolve_document(session, assignment.doc_type, sub.doc_id)
+    if not _doc_loaded:
+        doc = _resolve_document(session, assignment.doc_type, sub.doc_id)
     doc_number, doc_status, doc_period, doc_tax_amount = _doc_metadata(
         assignment.doc_type, doc
     )
@@ -346,28 +385,170 @@ def _should_hide_auto_checks(session: Session, user: User) -> bool:
     return not settings.get("show_auto_check_details", True)
 
 
+def _build_assignment_reads_batch(
+    session: Session,
+    assignments: list[Assignment],
+    current_user: User,
+) -> list[AssignmentRead]:
+    if not assignments:
+        return []
+    class_ids = list({a.class_id for a in assignments})
+    creator_ids = list({a.created_by for a in assignments})
+    assignment_ids = [a.id for a in assignments if a.id is not None]
+
+    classes_by_id = {
+        sc.id: sc
+        for sc in session.exec(select(SchoolClass).where(SchoolClass.id.in_(class_ids))).all()
+    }
+    creators_by_id = {
+        u.id: u for u in session.exec(select(User).where(User.id.in_(creator_ids))).all()
+    }
+    enrolled_counts = dict(
+        session.exec(
+            select(Enrollment.class_id, func.count())
+            .join(User, User.id == Enrollment.siswa_id)
+            .where(Enrollment.class_id.in_(class_ids), User.role == Role.siswa)
+            .group_by(Enrollment.class_id)
+        ).all()
+    )
+    sub_counts_rows = session.exec(
+        select(
+            AssignmentSubmission.assignment_id,
+            func.count(),
+            func.count(AssignmentSubmission.final_score),
+        )
+        .where(AssignmentSubmission.assignment_id.in_(assignment_ids))
+        .group_by(AssignmentSubmission.assignment_id)
+    ).all()
+    sub_counts = {aid: (int(total), int(graded)) for aid, total, graded in sub_counts_rows}
+
+    my_subs_by_aid: dict[int, AssignmentSubmission] = {}
+    my_docs_by_key: dict[tuple[str, int], Any] = {}
+    hide_checks = False
+    if current_user.role == Role.siswa:
+        hide_checks = _should_hide_auto_checks(session, current_user)
+        my_subs = list(
+            session.exec(
+                select(AssignmentSubmission).where(
+                    AssignmentSubmission.assignment_id.in_(assignment_ids),
+                    AssignmentSubmission.siswa_id == current_user.id,
+                )
+            ).all()
+        )
+        my_subs_by_aid = {s.assignment_id: s for s in my_subs}
+        aid_to_type = {a.id: a.doc_type for a in assignments}
+        doc_ids_by_type: dict[str, list[int]] = {}
+        for s in my_subs:
+            dt = aid_to_type.get(s.assignment_id)
+            if dt:
+                doc_ids_by_type.setdefault(dt, []).append(s.doc_id)
+        for dt, doc_ids in doc_ids_by_type.items():
+            resolved = _batch_resolve_documents(session, dt, doc_ids)
+            for did, doc_obj in resolved.items():
+                my_docs_by_key[(dt, did)] = doc_obj
+
+    out: list[AssignmentRead] = []
+    for assignment in assignments:
+        sc = classes_by_id.get(assignment.class_id)
+        creator = creators_by_id.get(assignment.created_by)
+        submitted_count, graded_count = sub_counts.get(assignment.id, (0, 0))
+        my_sub_read: SubmissionRead | None = None
+        if current_user.role == Role.siswa:
+            my_sub = my_subs_by_aid.get(assignment.id)
+            doc_obj = (
+                my_docs_by_key.get((assignment.doc_type, my_sub.doc_id))
+                if my_sub is not None
+                else None
+            )
+            my_sub_read = _build_submission_read(
+                session,
+                assignment,
+                current_user,
+                my_sub,
+                hide_auto_checks=hide_checks,
+                doc=doc_obj,
+                _doc_loaded=True,
+            )
+        out.append(
+            AssignmentRead(
+                id=assignment.id,
+                tenant_id=assignment.tenant_id,
+                class_id=assignment.class_id,
+                class_name=sc.name if sc else "-",
+                created_by=assignment.created_by,
+                creator_name=creator.full_name if creator else "-",
+                title=assignment.title,
+                instructions=assignment.instructions,
+                doc_type=AssignmentDocType(assignment.doc_type),
+                due_at=assignment.due_at,
+                status=assignment.status,
+                created_at=assignment.created_at,
+                updated_at=assignment.updated_at,
+                enrolled_count=int(enrolled_counts.get(assignment.class_id, 0)),
+                submitted_count=submitted_count,
+                graded_count=graded_count,
+                my_submission=my_sub_read,
+            )
+        )
+    return out
+
+
 def _build_assignment_read(
     session: Session, assignment: Assignment, current_user: User
 ) -> AssignmentRead:
+    return _build_assignment_reads_batch(session, [assignment], current_user)[0]
+
+
+def _build_assignment_detail(
+    session: Session, assignment: Assignment, current_user: User
+) -> AssignmentDetailRead:
     sc = session.get(SchoolClass, assignment.class_id)
     creator = session.get(User, assignment.created_by)
     enrolled_students = _enrolled_siswa(session, assignment.class_id)
-    subs = session.exec(
-        select(AssignmentSubmission).where(
-            AssignmentSubmission.assignment_id == assignment.id
-        )
-    ).all()
+    subs = list(
+        session.exec(
+            select(AssignmentSubmission).where(
+                AssignmentSubmission.assignment_id == assignment.id
+            )
+        ).all()
+    )
     sub_by_siswa = {s.siswa_id: s for s in subs}
+    docs_by_id = (
+        _batch_resolve_documents(session, assignment.doc_type, [s.doc_id for s in subs])
+        if subs
+        else {}
+    )
 
     my_sub_read: SubmissionRead | None = None
     if current_user.role == Role.siswa:
         my_sub = sub_by_siswa.get(current_user.id)
         hide = _should_hide_auto_checks(session, current_user)
         my_sub_read = _build_submission_read(
-            session, assignment, current_user, my_sub, hide_auto_checks=hide
+            session,
+            assignment,
+            current_user,
+            my_sub,
+            hide_auto_checks=hide,
+            doc=docs_by_id.get(my_sub.doc_id) if my_sub is not None else None,
+            _doc_loaded=True,
         )
 
-    return AssignmentRead(
+    submissions_list: list[SubmissionRead] = []
+    if current_user.role in (Role.guru, Role.admin, Role.superadmin):
+        for siswa in enrolled_students:
+            sub = sub_by_siswa.get(siswa.id)
+            submissions_list.append(
+                _build_submission_read(
+                    session,
+                    assignment,
+                    siswa,
+                    sub,
+                    doc=docs_by_id.get(sub.doc_id) if sub is not None else None,
+                    _doc_loaded=True,
+                )
+            )
+
+    return AssignmentDetailRead(
         id=assignment.id,
         tenant_id=assignment.tenant_id,
         class_id=assignment.class_id,
@@ -385,30 +566,6 @@ def _build_assignment_read(
         submitted_count=len(subs),
         graded_count=sum(1 for s in subs if s.final_score is not None),
         my_submission=my_sub_read,
-    )
-
-
-def _build_assignment_detail(
-    session: Session, assignment: Assignment, current_user: User
-) -> AssignmentDetailRead:
-    base = _build_assignment_read(session, assignment, current_user)
-    submissions_list: list[SubmissionRead] = []
-    if current_user.role in (Role.guru, Role.admin, Role.superadmin):
-        enrolled_students = _enrolled_siswa(session, assignment.class_id)
-        subs = session.exec(
-            select(AssignmentSubmission).where(
-                AssignmentSubmission.assignment_id == assignment.id
-            )
-        ).all()
-        sub_by_siswa = {s.siswa_id: s for s in subs}
-        for siswa in enrolled_students:
-            submissions_list.append(
-                _build_submission_read(
-                    session, assignment, siswa, sub_by_siswa.get(siswa.id)
-                )
-            )
-    return AssignmentDetailRead(
-        **base.model_dump(),
         submissions=submissions_list,
     )
 
@@ -479,8 +636,8 @@ def list_assignments(
         stmt = stmt.where(Assignment.doc_type == doc_type.value)
 
     stmt = stmt.order_by(Assignment.id.desc())
-    rows = session.exec(stmt).all()
-    return [_build_assignment_read(session, a, current_user) for a in rows]
+    rows = list(session.exec(stmt).all())
+    return _build_assignment_reads_batch(session, rows, current_user)
 
 
 @router.post(
@@ -567,7 +724,12 @@ def _safe_filename(text: str) -> str:
 
 def _cell(value: Any) -> Any:
     """Neutralise text that a spreadsheet would evaluate as a formula."""
-    if isinstance(value, str) and len(value) > 1 and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+    if (
+        isinstance(value, str)
+        and value
+        and value != "-"
+        and value[0] in ("=", "+", "-", "@", "\t", "\r")
+    ):
         return "'" + value
     return value
 

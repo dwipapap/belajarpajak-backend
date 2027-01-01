@@ -52,9 +52,15 @@ def _get_class_for_write(
 
 
 def _build_class_read(
-    session: SessionDep, school_class: SchoolClass, *, student_count: int | None = None
+    session: SessionDep,
+    school_class: SchoolClass,
+    *,
+    student_count: int | None = None,
+    guru: User | None = None,
+    _guru_loaded: bool = False,
 ) -> ClassRead:
-    guru = session.get(User, school_class.guru_id)
+    if not _guru_loaded:
+        guru = session.get(User, school_class.guru_id)
     if student_count is None:
         student_count = session.exec(
             select(func.count())
@@ -95,6 +101,7 @@ def list_classes(
 
     classes = session.exec(query.order_by(SchoolClass.id)).all()
     class_ids = [c.id for c in classes if c.id is not None]
+    guru_ids = {c.guru_id for c in classes if c.guru_id is not None}
     counts: dict[int, int] = {}
     if class_ids:
         for cid, n in session.exec(
@@ -103,8 +110,22 @@ def list_classes(
             .group_by(Enrollment.class_id)
         ).all():
             counts[cid] = int(n)
+    gurus_by_id: dict[int, User] = (
+        {u.id: u for u in session.exec(select(User).where(User.id.in_(guru_ids))).all()}
+        if guru_ids
+        else {}
+    )
 
-    return [_build_class_read(session, c, student_count=counts.get(c.id, 0)) for c in classes]
+    return [
+        _build_class_read(
+            session,
+            c,
+            student_count=counts.get(c.id, 0),
+            guru=gurus_by_id.get(c.guru_id),
+            _guru_loaded=True,
+        )
+        for c in classes
+    ]
 
 
 @router.post(

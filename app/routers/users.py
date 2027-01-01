@@ -13,6 +13,7 @@ from sqlalchemy import or_
 from sqlmodel import func, select
 
 from app.core.deps import CurrentUser, SessionDep, require_roles
+from app.core.helpers import resolve_target_tenant_id
 from app.core.rate_limit import login_limiter
 from app.core.security import DEFAULT_PASSWORD, hash_password
 from app.models.enrollment import Enrollment
@@ -40,19 +41,16 @@ def _resolve_target_tenant(
     session: SessionDep, current_user: User, requested_tenant_id: int | None
 ) -> int:
     """Admin is always confined to own tenant; superadmin may target any tenant."""
-    if current_user.role == Role.admin:
-        return current_user.tenant_id
-    if requested_tenant_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="tenant_id wajib untuk peran non-superadmin",
-        )
-    tenant = session.get(Tenant, requested_tenant_id)
-    if tenant is None:
+    target_id = resolve_target_tenant_id(
+        current_user,
+        requested_tenant_id,
+        superadmin_detail="tenant_id wajib untuk peran non-superadmin",
+    )
+    if current_user.role == Role.superadmin and session.get(Tenant, target_id) is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="tenant_id tidak valid"
         )
-    return requested_tenant_id
+    return target_id
 
 
 def _enforce_quota(session: SessionDep, tenant_id: int, role: Role, adding: int = 1) -> None:

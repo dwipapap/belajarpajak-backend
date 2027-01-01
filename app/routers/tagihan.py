@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import func, select
 
 from app.core.deps import CurrentUser, SessionDep, require_roles
+from app.core.helpers import validate_masa as _validate_masa
 from app.models.billing import BillingCode
 from app.models.enums import BillingStatus, Role
 from app.models.tagihan import Tagihan, TagihanJenis, TagihanStatus
@@ -70,14 +71,6 @@ def _to_read(t: Tagihan) -> TagihanRead:
         status=t.status.value,
         billing_id=t.billing_id,
     )
-
-
-def _validate_masa(masa: str) -> None:
-    if len(masa) != 6 or not masa.isdigit() or not 1 <= int(masa[:2]) <= 12:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Masa harus MMYYYY (6 digit)",
-        )
 
 
 def _get_accessible(tagihan_id: int, current_user: User, session) -> Tagihan:

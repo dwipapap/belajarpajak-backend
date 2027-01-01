@@ -695,22 +695,6 @@ def seed_spt_for_all_tenants(session: Session) -> None:
         seed_spt_examples(session, tenant=tenant, siswa=siswa, school_class=school_class)
 
 
-def seed_input_for_all_tenants(session: Session) -> None:
-    """Ensure sample masukan exist on already-seeded database."""
-    for tenant in session.exec(select(Tenant)).all():
-        siswa = session.exec(
-            select(User)
-            .where(User.tenant_id == tenant.id, User.role == Role.siswa)
-            .order_by(User.id)  # noqa: E501
-        ).first()
-        if siswa is None:
-            continue
-        school_class = session.exec(
-            select(SchoolClass).where(SchoolClass.tenant_id == tenant.id).order_by(SchoolClass.id)
-        ).first()
-        seed_masukan_examples(session, tenant=tenant, siswa=siswa, school_class=school_class)
-
-
 def seed_faktur_for_all_tenants(session: Session) -> None:
     """Ensure the sample faktur exist on an already-seeded database."""
     for tenant in session.exec(select(Tenant)).all():

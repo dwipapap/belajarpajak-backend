@@ -178,11 +178,6 @@ def _check_row(sheet: Sheet, code: str, label: str) -> None:
     sheet.y = top - 13
 
 
-def _single_row(sheet: Sheet, label: str, value: str, code: str = "", right: float = 3) -> None:
-    """Section III style: label left, one value right-aligned under the PPN column."""
-    _row(sheet, label, [None, None, value, None], code=code)
-
-
 def _num(value: int) -> str:
     return fmt_number(value)
 

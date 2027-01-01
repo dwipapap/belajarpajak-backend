@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import Session, func, select
 
 from app.core.deps import CurrentUser, SessionDep, require_roles
+from app.core.helpers import validate_masa as _validate_masa
 from app.models.enums import Role
 from app.models.pbk import PbkRequest, PbkStatus
 from app.models.user import User
@@ -61,14 +62,6 @@ def _to_read(p: PbkRequest) -> PbkRead:
         decided_by_id=p.decided_by_id,
         created_at=p.created_at,
     )
-
-
-def _validate_masa(masa: str) -> None:
-    if len(masa) != 6 or not masa.isdigit() or not 1 <= int(masa[:2]) <= 12:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Masa harus MMYYYY (6 digit)",
-        )
 
 
 @router.post("", response_model=PbkRead, status_code=status.HTTP_201_CREATED)

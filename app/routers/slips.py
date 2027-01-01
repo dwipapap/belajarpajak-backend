@@ -25,6 +25,7 @@ from sqlalchemy import or_
 from sqlmodel import Session, func, select
 
 from app.core.deps import CurrentUser, SessionDep, require_roles
+from app.core.helpers import escape_like as _escape_like
 from app.core.money import apply_basis_points, basis_points_to_percent, percent_to_basis_points
 from app.core.scope import is_enrolled, resolve_document_scope
 from app.models.enrollment import Enrollment
@@ -455,10 +456,6 @@ DIRECT_DPP_TYPES = (SlipType.sp, SlipType.cy, SlipType.bppu)
 FULL_DPP_BASIS_POINTS = 10_000
 
 
-def _escape_like(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
 def slip_party_name(slip: WithholdingSlip) -> str:
     """Counterparty name, or the depositor for SP/CY (which have none)."""
     return slip.recipient_name or slip.withholder_name or "Penyetor"
@@ -600,7 +597,9 @@ def make_slip_router(slip_type: SlipType, label: str) -> APIRouter:
         if no_counterparty and data.dpp is None:
             raise HTTPException(status_code=422, detail="Dasar Pengenaan Pajak wajib diisi")
         if not direct_dpp and (data.gross_income is None or data.dpp_percent is None):
-            raise HTTPException(status_code=422, detail="Penghasilan bruto dan persentase DPP wajib diisi")
+            raise HTTPException(
+                status_code=422, detail="Penghasilan bruto dan persentase DPP wajib diisi"
+            )
         catalog_object = _validate_learning_fields(
             slip_type=slip_type,
             recipient_identity_number=data.recipient_identity_number,
@@ -663,7 +662,12 @@ def make_slip_router(slip_type: SlipType, label: str) -> APIRouter:
             payload["tax_object_name"] = catalog_object["nama"][:150]
             payload["kap_kjs"] = catalog_object["kap_kjs"]
         if no_counterparty:
-            for field in ("recipient_identity_number", "recipient_name", "recipient_address", "recipient_nitku"):
+            for field in (
+                "recipient_identity_number",
+                "recipient_name",
+                "recipient_address",
+                "recipient_nitku",
+            ):
                 payload[field] = None
         return WithholdingSlip(
             **payload,
@@ -1133,7 +1137,12 @@ def make_slip_router(slip_type: SlipType, label: str) -> APIRouter:
             payload.pop("dpp_percent", None)
         payload.pop("dpp", None)
         if slip_type in NO_COUNTERPARTY_TYPES:
-            for field in ("recipient_identity_number", "recipient_name", "recipient_address", "recipient_nitku"):
+            for field in (
+                "recipient_identity_number",
+                "recipient_name",
+                "recipient_address",
+                "recipient_nitku",
+            ):
                 payload.pop(field, None)
         else:
             for field in ("recipient_identity_number", "recipient_name"):

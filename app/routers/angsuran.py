@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import calendar
 from datetime import UTC, date, datetime
 from typing import Annotated
 
@@ -11,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import func, select
 
 from app.core.deps import CurrentUser, SessionDep, require_roles
+from app.core.helpers import add_months
 from app.models.angsuran import Angsuran, AngsuranStatus, Cicilan, CicilanStatus
 from app.models.billing import BillingCode
 from app.models.enums import BillingStatus, Role
@@ -57,17 +57,13 @@ class AngsuranListResponse(BaseModel):
     total: int
 
 
-def _add_months(d: date, n: int) -> date:
-    m = d.month - 1 + n
-    y = d.year + m // 12
-    m = m % 12 + 1
-    return date(y, m, min(d.day, calendar.monthrange(y, m)[1]))
-
-
-def _to_read(session, angsuran: Angsuran) -> AngsuranRead:
-    cicilan = session.exec(
-        select(Cicilan).where(Cicilan.angsuran_id == angsuran.id).order_by(Cicilan.ke)
-    ).all()
+def _to_read(
+    session, angsuran: Angsuran, *, cicilan: list[Cicilan] | None = None
+) -> AngsuranRead:
+    if cicilan is None:
+        cicilan = session.exec(
+            select(Cicilan).where(Cicilan.angsuran_id == angsuran.id).order_by(Cicilan.ke)
+        ).all()
     return AngsuranRead(
         id=angsuran.id,
         billing_id=angsuran.billing_id,
@@ -139,7 +135,7 @@ def create_angsuran(
             Cicilan(
                 angsuran_id=angsuran.id,
                 ke=ke,
-                jatuh_tempo=_add_months(today, ke),
+                jatuh_tempo=add_months(today, ke),
                 amount=amount,
             )
         )
@@ -176,7 +172,19 @@ def list_angsuran(
         .offset((page - 1) * size)
         .limit(size)
     ).all()
-    return AngsuranListResponse(items=[_to_read(session, a) for a in items], total=total)
+    cicilan_by_id: dict[int, list[Cicilan]] = {}
+    ids = [a.id for a in items if a.id is not None]
+    if ids:
+        for c in session.exec(
+            select(Cicilan)
+            .where(Cicilan.angsuran_id.in_(ids))
+            .order_by(Cicilan.angsuran_id, Cicilan.ke)
+        ).all():
+            cicilan_by_id.setdefault(c.angsuran_id, []).append(c)
+    return AngsuranListResponse(
+        items=[_to_read(session, a, cicilan=cicilan_by_id.get(a.id, [])) for a in items],
+        total=total,
+    )
 
 
 @router.get("/{angsuran_id}", response_model=AngsuranRead, dependencies=[_read_roles])

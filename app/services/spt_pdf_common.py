@@ -54,10 +54,6 @@ _MONTHS = [
 
 
 # ---------------------------------------------------------------- formatting
-def month_name(month: int) -> str:
-    return _MONTHS[month]
-
-
 def masa_label(tax_return: TaxReturn) -> str:
     return f"{_MONTHS[tax_return.tax_month]} {tax_return.tax_year}"
 
