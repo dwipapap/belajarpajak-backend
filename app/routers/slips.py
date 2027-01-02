@@ -39,7 +39,6 @@ from app.models.enums import (
 )
 from app.models.school_class import SchoolClass
 from app.models.slip import WithholdingSlip
-from app.models.tarif_pajak import TarifProgresifPasal17, TierPtkp
 from app.models.tenant import Tenant
 from app.models.user import User
 from app.schemas.slip import (
@@ -308,50 +307,6 @@ def calculate_income_tax(dpp: int, rate_basis_points: int, facility: SlipTaxFaci
 
 def _tax_by_basis_points(amount: int, rate_basis_points: int) -> int:
     return apply_basis_points(amount, rate_basis_points)
-
-
-def _calculate_bp21_progressive_tax(
-    session: Session,
-    *,
-    gross_income: int,
-    ptkp_status: str | None,
-    tax_year: int,
-) -> int | None:
-    if not ptkp_status:
-        return None
-
-    ptkp = session.exec(
-        select(TierPtkp.jumlah_ptkp).where(
-            TierPtkp.status_kode == ptkp_status,
-            TierPtkp.tahun_pajak == tax_year,
-            TierPtkp.is_active.is_(True),
-        )
-    ).one_or_none()
-    if ptkp is None:
-        return None
-
-    brackets = session.exec(
-        select(TarifProgresifPasal17)
-        .where(
-            TarifProgresifPasal17.tahun_pajak == tax_year,
-            TarifProgresifPasal17.is_active.is_(True),
-        )
-        .order_by(TarifProgresifPasal17.batas_bawah)
-    ).all()
-    if not brackets:
-        return None
-
-    pkp = max(0, gross_income * 12 - ptkp)
-    annual_tax = 0
-    for bracket in brackets:
-        if pkp <= bracket.batas_bawah:
-            continue
-        upper = bracket.batas_atas if bracket.batas_atas is not None else pkp
-        chunk = min(pkp, upper) - bracket.batas_bawah
-        if chunk <= 0:
-            continue
-        annual_tax += _tax_by_basis_points(chunk, bracket.persentase_basis_points)
-    return annual_tax // 12
 
 
 def _is_pasal_23_object(slip_type: SlipType, tax_object_code: str | None) -> bool:

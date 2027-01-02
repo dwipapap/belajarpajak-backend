@@ -1,4 +1,4 @@
-"""Simulated kode billing — DJP payment request for a kurang-bayar SPT.
+"""Simulated kode billing — payment request for a kurang-bayar SPT.
 
 A billing is created server-side when an SPT with ``amount_due > 0`` is
 submitted ("bayar dan lapor"). The 15-digit code format mirrors the real PDF:

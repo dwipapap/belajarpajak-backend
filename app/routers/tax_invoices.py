@@ -78,7 +78,6 @@ from app.services.faktur_common import (
     validate_identity,
     validate_tax_period,
 )
-from app.services.faktur_masukan import create_prepopulated_input
 from app.services.faktur_status import (
     StatusFaktur,
     keluaran_status_condition,
@@ -270,15 +269,6 @@ def _validate_buyer_siswa(
             detail="Pembeli harus teman sekelas",
         )
     return buyer
-
-
-def _prepopulate_for_buyer(
-    session: Session, source: TaxInvoice, buyer: User, *, actor_id: int
-) -> None:
-    from app.routers.tax_input_invoices import recalculate_input_invoice
-
-    invoice = create_prepopulated_input(session, source, buyer, actor_id=actor_id)
-    recalculate_input_invoice(session, invoice)
 
 
 def _get_accessible_invoice(

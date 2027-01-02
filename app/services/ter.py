@@ -1,13 +1,7 @@
 """TER (Tarif Efektif Rata-rata) engine for monthly PPh 21 withholding.
 
-Sources: PP 58/2023 (TER concept and rate tables in its appendices),
-PMK 168/2023 Art. 3 (TER categories by PTKP status), Art. 4 (monthly
-``monthly_tax = TER_rate * monthly_gross`` for Jan-Nov and other non-final
-months), Art. 5-6 (December/final-month annualization correction).
-
-Authoritative TER numbers live ONLY in the PP 58/2023 appendix tables (as
-transcribed in PMK 168/2023 Lampiran I); per-category layer boundaries below
-mirror that transcription. Each category peaks at 34% open-ended.
+Sources: PP 58/2023 (TER tables), PMK 168/2023 Art. 3-6 (categories, monthly
+TER withholding, and December annualization), and PER-02/PJ/2024 (format).
 """
 
 from __future__ import annotations

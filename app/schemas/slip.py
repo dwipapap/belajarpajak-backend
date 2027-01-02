@@ -167,7 +167,7 @@ class SlipIssue(BaseModel):
     """Terbitkan dengan penandatangan simulasi.
 
     ``signer_name`` defaults to the current user's name; ``kode_otorisasi``
-    is a learning proxy for Coretax Kode Otorisasi (min 6 chars bila diisi).
+    is a learning proxy for Kode Otorisasi (min 6 chars bila diisi).
     """
 
     signer_name: str | None = Field(default=None, max_length=150)

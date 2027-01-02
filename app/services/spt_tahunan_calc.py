@@ -158,7 +158,7 @@ def _default_umkm_months() -> list[UmkmBulananRow]:
 
 
 def default_badan_coa(sektor: str) -> tuple[list[BadanLabaRugiRow], list[BadanNeracaRow]]:
-    """Standard Coretax-aligned COA starter rows for L-1A..L-1L."""
+    """Standard COA starter rows for L-1A..L-1L."""
     if sektor == "L-1B":  # Manufaktur
         lr = [
             BadanLabaRugiRow(

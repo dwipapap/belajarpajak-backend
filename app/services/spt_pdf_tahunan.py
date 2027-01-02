@@ -118,7 +118,7 @@ def render_spt_tahunan_op(
         [
             ("SURAT PEMBERITAHUAN TAHUNAN", 10),
             ("PAJAK PENGHASILAN WAJIB PAJAK ORANG PRIBADI", 9),
-            ("SIMULASI CORETAX — PER-11/PJ/2025", 7.5),
+            ("SIMULASI PEMBELAJARAN — PER-11/PJ/2025", 7.5),
         ],
         [("SPT TAHUNAN", 9.5), ("PPh OP", 11)],
         tenant_name,
@@ -264,7 +264,7 @@ def render_spt_tahunan_badan(
         [
             ("SURAT PEMBERITAHUAN TAHUNAN", 10),
             ("PAJAK PENGHASILAN WAJIB PAJAK BADAN", 9.5),
-            ("SIMULASI CORETAX — PER-11/PJ/2025", 7.5),
+            ("SIMULASI PEMBELAJARAN — PER-11/PJ/2025", 7.5),
         ],
         [("SPT TAHUNAN", 9.5), ("PPh BADAN", 10.5)],
         tenant_name,
